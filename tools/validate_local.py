@@ -232,8 +232,7 @@ def main() -> int:
         f"{manifest.get('version')!r} - HA reports one and HACS the other",
     )
 
-    # pyproject carries no [project] table today; if one is added its version
-    # must not drift from the manifest.
+    # The pyproject [project] version must not drift from the manifest.
     pyproject_path = os.path.join(ROOT, "pyproject.toml")
     if os.path.isfile(pyproject_path):
         try:
