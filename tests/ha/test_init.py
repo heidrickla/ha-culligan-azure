@@ -124,8 +124,8 @@ async def _setup_with_resin(hass, entry, result):
 async def test_resin_replacement_due_reads_off_on_a_low_confidence_trend(
     hass, config_entry
 ):
-    """The README promises the problem sensor never fires on a noisy fit, even
-    one that extrapolates to under a year."""
+    """docs/reference.md promises the problem sensor never fires on a noisy
+    fit, even one that extrapolates to under a year."""
     await _setup_with_resin(
         hass,
         config_entry,

@@ -270,8 +270,8 @@ SENSORS: tuple[CulliganSensorDescription, ...] = (
         native_unit_of_measurement="years",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda _dp, h: (h.get("resin") or {}).get("years_remaining"),
-        # `status` says why a reading is unavailable; the README explains the
-        # method and the status values.
+        # `status` says why a reading is unavailable; docs/reference.md
+        # explains the method and the status values.
         attrs_fn=lambda _dp, h: {
             k: (h.get("resin") or {}).get(k)
             for k in (
