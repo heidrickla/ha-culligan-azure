@@ -20,8 +20,6 @@ Home Assistant integration for Culligan water softeners on the Azure IoT backend
 | 2 | Press [![Open your Home Assistant instance and start setting up Culligan (Azure).](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=culligan_azure), enter the Culligan Connect email and password | One device per softener appears with its sensors, switches and buttons |
 | 3 | Developer tools, Actions, run `culligan_azure.bypass_timed` with `serial_number` set to the serial on the device page and `duration` 30 | The Bypass switch turns on, then off after 30 minutes |
 
-Setup asks for the Culligan Connect account's email and password.
-
 ## Why this exists
 
 Culligan moved newer softeners off Ayla Networks and onto an Azure IoT Hub. The established community integration targets Ayla and does not reach this hardware. Culligan publishes no API documentation for the replacement.
@@ -358,7 +356,7 @@ python -m mypy                    # settings and paths come from pyproject
 python tools/validate_local.py
 ```
 
-The first suite needs no Home Assistant: it covers the derived maths, the capability detector and the cloud client, the last against a local HTTP server rather than a request mock. The second needs `pytest-homeassistant-custom-component`, which pins the Home Assistant release and its Python version, so it does not run on a machine without them. It does not run on Windows either, with or without them: Home Assistant's runner imports `fcntl`. `mypy` does run there, given Home Assistant installed.
+The first suite needs no Home Assistant: it covers the derived maths, the capability detector and the cloud client, the last against a local HTTP server rather than a request mock. The second needs `pytest-homeassistant-custom-component`, which pins the Home Assistant release and its Python version.
 
 The GitHub `Tests` workflow runs both suites on every push under one coverage run and fails under 95%, in total and for every module on its own (`tools/check_module_coverage.py`, so one thinly covered platform cannot hide behind the rest), then `mypy --strict`, the offline validator and `ruff`. The quality-scale status of every rule is in [`quality_scale.yaml`](custom_components/culligan_azure/quality_scale.yaml); the validator refuses a rule filed `done` whose mechanism is not in the tree.
 

@@ -1,7 +1,7 @@
 [project]
 name = "ha-culligan-azure"
 # Kept equal to manifest.json; tools/validate_local.py checks.
-version = "0.3.4"
+version = "0.3.5"
 description = "Home Assistant integration for Culligan water softeners on the Azure cloud."
 # Home Assistant 2026.x requires 3.14; [tool.mypy] pins the same version.
 # The integration's own requirements live in manifest.json (none today).
