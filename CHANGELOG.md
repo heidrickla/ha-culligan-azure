@@ -8,7 +8,7 @@ All notable changes to this integration are recorded here. The format follows [K
 
 - The README opens with a docs, license and requirements table, the setup screenshot and a three-step quick start with the expected result of each step. Its stale Windows test remarks are removed, and "Known limitations" is now "Behavior notes".
 - The setup screenshot is retaken on Home Assistant 2026.11.
-- `docs/contributing.md` is the contribution guide.
+- `docs/development.md` holds the contribution rules.
 
 ## [0.3.4] - 2026-10-30
 

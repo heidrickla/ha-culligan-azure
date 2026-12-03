@@ -6,7 +6,7 @@ Home Assistant integration for Culligan water softeners on the Azure IoT backend
 
 | | |
 |---|---|
-| Docs | [API write-up](docs/culligan_azure_api.md), [contributing](docs/contributing.md), [changelog](CHANGELOG.md) |
+| Docs | [API write-up](docs/culligan_azure_api.md), [development guide](docs/development.md), [changelog](CHANGELOG.md) |
 | License | [GPL-3.0](LICENSE) |
 | Requires | Home Assistant 2026.8.0 or newer, a Culligan Connect app account with a softener on it |
 
@@ -347,7 +347,7 @@ Download diagnostics from the integration page when opening an issue; they conta
 
 ## Development
 
-Contribution rules are in [docs/contributing.md](docs/contributing.md).
+Contribution rules are in [docs/development.md](docs/development.md).
 
 ```
 python -m pytest tests/test_health.py tests/test_resin.py tests/test_capabilities.py tests/test_api.py -q
