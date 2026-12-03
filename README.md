@@ -4,11 +4,21 @@
 
 Home Assistant integration for Culligan water softeners on the Azure IoT backend (`culliganiot.com`), the newer hardware that the existing community integration cannot reach.
 
-What changed and when is in [CHANGELOG.md](CHANGELOG.md).
-
-## Screenshots
+| | |
+|---|---|
+| Docs | [API write-up](docs/culligan_azure_api.md), [contributing](docs/contributing.md), [changelog](CHANGELOG.md) |
+| License | [GPL-3.0](LICENSE) |
+| Requires | Home Assistant 2026.8.0 or newer, a Culligan Connect app account with a softener on it |
 
 ![The Culligan account setup screen asking for the email and password](docs/images/setup.png)
+
+## Quick start
+
+| Step | Action | Result |
+|---|---|---|
+| 1 | Press [![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=heidrickla&repository=ha-culligan-azure&category=integration), choose Download, restart Home Assistant | Culligan (Azure) is listed under Add integration |
+| 2 | Press [![Open your Home Assistant instance and start setting up Culligan (Azure).](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=culligan_azure), enter the Culligan Connect email and password | One device per softener appears with its sensors, switches and buttons |
+| 3 | Developer tools, Actions, run `culligan_azure.bypass_timed` with `serial_number` set to the serial on the device page and `duration` 30 | The Bypass switch turns on, then off after 30 minutes |
 
 Setup asks for the Culligan Connect account's email and password.
 
@@ -40,7 +50,7 @@ Accessories are detected from the telemetry. A unit reports the same datapoints 
 | Water used today | gal | |
 | Water used lifetime | gal | Diagnostic |
 | Average daily use | gal | |
-| Capacity remaining | gal | Aqua-Sensor units only; see [known limitations](#known-limitations) |
+| Capacity remaining | gal | Aqua-Sensor units only; see [known limitations](#behavior-notes) |
 | Working capacity | gal | Aqua-Sensor units only |
 | Salt level | % | What you last told the unit; it has no salt sensor |
 | Salt days remaining | d | |
@@ -300,7 +310,7 @@ Entity ids follow the device name; these assume a softener named "Softener".
 - Track resin condition over months and plan a resin change before hardness breakthrough.
 - Keep the controller clock right, so regeneration happens at the programmed hour rather than whenever the drifted clock thinks 2 a.m. is.
 
-## Known limitations
+## Behavior notes
 
 - Cloud only. The hardware offers no local interface; the integration depends on Culligan's API.
 - `total_capacity` is read as gallons per cycle, which fits the observed values; Culligan documents no unit. If it is grains, the expected-interval figure scales, and the actual-vs-expected comparison keeps its shape.
@@ -338,6 +348,8 @@ logger:
 Download diagnostics from the integration page when opening an issue; they contain no credentials or serial numbers.
 
 ## Development
+
+Contribution rules are in [docs/contributing.md](docs/contributing.md).
 
 ```
 python -m pytest tests/test_health.py tests/test_resin.py tests/test_capabilities.py tests/test_api.py -q
