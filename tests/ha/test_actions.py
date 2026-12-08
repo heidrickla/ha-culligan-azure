@@ -902,12 +902,13 @@ async def test_a_refused_end_of_the_timed_bypass_sends_nothing_more(hass, config
         patch(GAP, 0),
         patch(BYPASS_OFF, side_effect=CulliganError("nope")),
         patch(BYPASS_ON, return_value="CC") as permanent,
-        pytest.raises(HomeAssistantError),
+        pytest.raises(HomeAssistantError) as raised,
     ):
         await hass.services.async_call(
             "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
         )
     permanent.assert_not_awaited()
+    assert raised.value.translation_key == "command_failed"
     switch = hass.states.get(SWITCH)
     assert switch.state == "on"
     assert switch.attributes["mode"] == "timed"
@@ -921,12 +922,15 @@ async def test_a_refused_start_after_the_end_shows_off(hass, config_entry):
         patch(BYPASS_OFF, return_value="CC"),
         patch(BYPASS_ON, side_effect=CulliganError("nope")),
         patch(DEVICES, return_value=[TIMED]),
-        pytest.raises(HomeAssistantError),
+        pytest.raises(HomeAssistantError) as raised,
     ):
         await hass.services.async_call(
             "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
         )
     assert hass.states.get(SWITCH).state == "off"
+    # Not the plain refusal: the bypass the unit was in has ended.
+    assert raised.value.translation_key == "bypass_start_refused"
+    assert raised.value.translation_placeholders == {"error": "nope"}
 
 
 async def test_a_timed_bypass_after_a_pending_turn_on_ends_it_first(hass, config_entry):
@@ -1004,11 +1008,11 @@ async def test_a_start_cancelled_in_the_gap_does_not_show_on(hass, config_entry)
     await _setup(hass, config_entry, devices=[TIMED])
     coordinator = config_entry.runtime_data
     sent, off, permanent, _timed = _sent_in_order()
-    send_and_refresh = coordinator.async_send_and_refresh
+    request_refresh = coordinator.async_request_refresh
     off_done = asyncio.Event()
 
-    async def _send(coro: Awaitable[Any]) -> None:
-        await send_and_refresh(coro)
+    async def _refreshed() -> None:
+        await request_refresh()
         off_done.set()
 
     with (
@@ -1016,7 +1020,7 @@ async def test_a_start_cancelled_in_the_gap_does_not_show_on(hass, config_entry)
         patch(BYPASS_OFF, off),
         patch(BYPASS_ON, permanent),
         patch(DEVICES, return_value=[TIMED]),
-        patch.object(coordinator, "async_send_and_refresh", _send),
+        patch.object(coordinator, "async_request_refresh", _refreshed),
     ):
         turn_on = _switch_on(hass)
         # The start is now waiting out the gap.
@@ -1136,6 +1140,117 @@ async def test_a_report_does_not_count_for_a_command_not_yet_sent(hass, config_e
     await _refresh(hass, config_entry, [BYPASSED])
     await _refresh(hass, config_entry, [IN_SERVICE])
     assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_an_accepted_off_stays_when_the_refresh_is_cancelled(hass, config_entry):
+    """Cancelled while reading the unit after the cloud accepted the off:
+    the off and the start both came out of the queue, so the switch showed
+    the timed bypass the unit was leaving."""
+    await _setup(hass, config_entry, devices=[TIMED])
+    sent, off, permanent, _timed = _sent_in_order()
+    reading, release = asyncio.Event(), asyncio.Event()
+
+    async def _held_read(*_args: object) -> list[dict[str, Any]]:
+        reading.set()
+        await release.wait()
+        return [TIMED]
+
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_ON, permanent),
+        patch(DEVICES, side_effect=_held_read),
+    ):
+        turn_on = _switch_on(hass)
+        await reading.wait()
+        turn_on.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn_on
+        release.set()
+    assert sent == ["off"]
+    # The cancelled read left the entities unavailable until the next one.
+    await _refresh(hass, config_entry, [TIMED])
+    assert hass.states.get(SWITCH).state == "off"
+
+
+@pytest.mark.parametrize(
+    ("device", "service", "shown"),
+    [(BYPASSED, "turn_off", "off"), (IN_SERVICE, "turn_on", "on")],
+)
+async def test_an_accepted_command_stays_when_the_refresh_is_cancelled(
+    hass, config_entry, device, service, shown
+):
+    """The cloud accepted the command, so the unit is carrying it out even
+    if the read after it is cancelled."""
+    await _setup(hass, config_entry, devices=[device])
+    reading, release = asyncio.Event(), asyncio.Event()
+
+    async def _held_read(*_args: object) -> list[dict[str, Any]]:
+        reading.set()
+        await release.wait()
+        return [device]
+
+    with (
+        patch(BYPASS_OFF, return_value="CC"),
+        patch(BYPASS_ON, return_value="CC"),
+        patch(DEVICES, side_effect=_held_read),
+    ):
+        command = hass.async_create_task(
+            hass.services.async_call(
+                "switch", service, {"entity_id": SWITCH}, blocking=True
+            )
+        )
+        await reading.wait()
+        command.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await command
+        release.set()
+    await _refresh(hass, config_entry, [device])
+    assert hass.states.get(SWITCH).state == shown
+
+
+OTHER = {**IN_SERVICE, "serialNumber": "GBX2-OTHER", "properties": {}}
+DATAPOINTS = f"{CLIENT}.async_get_datapoints"
+
+
+async def test_a_start_during_a_poll_reads_the_report_that_poll_cleared(
+    hass, config_entry
+):
+    """A poll read the timed bypass, cleared the pending command for it, and
+    was still reading a second softener when the switch turned on. The
+    switch read the published data, still in service, and sent permanent
+    alone, which the unit ignores during a timed bypass."""
+    with patch(DATAPOINTS, return_value={}):
+        await _setup(hass, config_entry, devices=[IN_SERVICE, OTHER])
+    coordinator = config_entry.runtime_data
+    coordinator.bypass_commanded(SERIAL, True, "timed").sent = True
+    sent, off, permanent, _timed = _sent_in_order()
+    reading, release = asyncio.Event(), asyncio.Event()
+    held = True
+
+    async def _other(*_args: object) -> dict[str, Any]:
+        nonlocal held
+        if held:
+            held = False
+            reading.set()
+            await release.wait()
+        return {}
+
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_ON, permanent),
+        patch(DEVICES, return_value=[TIMED, OTHER]),
+        patch(DATAPOINTS, side_effect=_other),
+    ):
+        poll = hass.async_create_task(coordinator.async_refresh())
+        await reading.wait()
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+        release.set()
+        await poll
+    assert sent == ["off", "permanent"]
 
 
 async def test_a_refused_bypass_command_shows_the_real_state(hass, config_entry):

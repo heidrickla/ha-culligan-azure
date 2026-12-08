@@ -88,7 +88,7 @@ Both actions name the softener by serial number. The serial is on the device pag
 
 #### `culligan_azure.bypass_timed`
 
-Bypass for a fixed number of minutes, after which the unit returns to softening on its own. While bypassed the house receives unsoftened water. On a GBX2 in a permanent bypass, the action ends that first and starts the timed one 5 s later, since the unit ignores a timed bypass while a permanent one runs. The same goes for a permanent bypass the switch has started that the unit has not reported yet, and for a bypass of unknown kind. During a timed bypass it sends the new one as it is; whether the unit takes a new length then has not been tested.
+Bypass for a fixed number of minutes, after which the unit returns to softening on its own. While bypassed the house receives unsoftened water. On a GBX2 in a permanent bypass, the action ends that first and starts the timed one 5 s later, since the unit ignores a timed bypass while a permanent one runs. The same goes for a permanent bypass the switch has started that the unit has not reported yet, and for a bypass of unknown kind. If the off is accepted and the timed bypass is refused, the error says the running bypass ended and the softener is going back into service. During a timed bypass it sends the new one as it is; whether the unit takes a new length then has not been tested.
 
 | Field | Required | Description |
 |---|---|---|

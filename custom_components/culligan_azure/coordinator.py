@@ -128,6 +128,10 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # One bypass command at a time per serial, in the order recorded, so
         # the cloud queues them in the order the pending queue expects.
         self._bypass_locks: dict[str, asyncio.Lock] = {}
+        # Each softener's telemetry from the latest poll, kept as soon as the
+        # poll reads it. A poll clears the commands its report shows before
+        # it publishes self.data, so a start in between must read this one.
+        self._bypass_report: dict[str, dict[str, Any]] = {}
 
     def bypass_shown(self, serial: str, reported: bool | None) -> bool | None:
         """The bypass state to show: the latest command until the unit has
@@ -148,7 +152,9 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             earlier = awaiting[: awaiting.index(before)] if before in awaiting else []
             if earlier:
                 return earlier[-1].wanted, earlier[-1].kind
-        datapoints = (self.data or {}).get(serial, {}).get("datapoints", {})
+        datapoints = self._bypass_report.get(serial)
+        if datapoints is None:
+            datapoints = (self.data or {}).get(serial, {}).get("datapoints", {})
         return health.is_bypassed(datapoints), health.bypass_mode(datapoints)
 
     def _bypass_replaced(self, serial: str, command: BypassCommand) -> bool:
@@ -349,6 +355,7 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             summary = health.summary(datapoints, now_year=now_year)
             # Which bypass readings to trust depends on the model.
             summary["bypass_measured"] = health.bypass_measured(dev)
+            self._bypass_report[serial] = datapoints
             self._observe_bypass(
                 serial, health.bypassed_on(datapoints, summary["bypass_measured"])
             )
@@ -435,6 +442,12 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         The API acknowledges commands without confirming the device acted, so a
         refresh is the only way to learn what actually happened. The device
         needs a moment to round-trip via Azure IoT Hub before the change shows.
+        """
+        await self._async_send(coro)
+        await self.async_request_refresh()
+
+    async def _async_send(self, coro: Awaitable[Any]) -> None:
+        """Await a command, turning its errors into HomeAssistantError.
 
         Raises HomeAssistantError, not UpdateFailed: these run inside entity
         actions and services, where UpdateFailed is the wrong contract and its
@@ -458,7 +471,6 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 translation_key="command_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
-        await self.async_request_refresh()
 
     def _bypass_lock(self, serial: str) -> asyncio.Lock:
         return self._bypass_locks.setdefault(serial, asyncio.Lock())
@@ -480,12 +492,18 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         command = self.bypass_commanded(serial, wanted, kind)
         # Shown now: the send may wait on an earlier command to this serial.
         self.async_update_listeners()
+        accepted = False
         try:
             async with self._bypass_lock(serial):
                 command.sent = True
-                await self.async_send_and_refresh(send())
+                await self._async_send(send())
+                accepted = True
+                await self.async_request_refresh()
         except BaseException:
-            self.bypass_command_failed(serial, command)
+            # Once accepted, the command stays even if the refresh is
+            # cancelled: the unit is carrying it out.
+            if not accepted:
+                self.bypass_command_failed(serial, command)
             raise
 
     async def async_start_bypass(
@@ -505,11 +523,14 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Which commands to send is decided once the commands ahead of this one
         have gone out or been refused, so a refused off ahead of it does not
         leave the other kind running and this start ignored.
+
+        If the off is accepted and the start is not, the error says so: the
+        unit is then leaving the bypass it was in, not staying in it.
         """
         on = self.bypass_commanded(serial, True, kind)
         self.async_update_listeners()
         off: BypassCommand | None = None
-        off_sent = False
+        off_accepted = on_accepted = False
         try:
             async with self._bypass_lock(serial):
                 entry: dict[str, Any] = (self.data or {}).get(serial, {})
@@ -518,10 +539,9 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if measured and bypassed and running != kind:
                     off = self.bypass_commanded(serial, False, before=on)
                     off.sent = True
-                    await self.async_send_and_refresh(
-                        self.client.async_bypass_off(serial)
-                    )
-                    off_sent = True
+                    await self._async_send(self.client.async_bypass_off(serial))
+                    off_accepted = True
+                    await self.async_request_refresh()
                     await asyncio.sleep(BYPASS_SWITCH_GAP)
                     if self._bypass_replaced(serial, on):
                         # A later command replaced this start and waits to be
@@ -529,12 +549,29 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         self.bypass_command_failed(serial, on)
                         return
                 on.sent = True
-                await self.async_send_and_refresh(send())
+                try:
+                    await self._async_send(send())
+                except HomeAssistantError as err:
+                    if not off_accepted:
+                        raise
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="bypass_start_refused",
+                        translation_placeholders={
+                            "error": (err.translation_placeholders or {}).get(
+                                "error", str(err)
+                            )
+                        },
+                    ) from err
+                on_accepted = True
+                await self.async_request_refresh()
         except BaseException:
-            self.bypass_command_failed(serial, on)
-            if off is not None and not off_sent:
+            # A command the cloud accepted stays, even if the refresh after
+            # it is cancelled: the unit is carrying it out.
+            if not on_accepted:
+                self.bypass_command_failed(serial, on)
+            if off is not None and not off_accepted:
                 self.bypass_command_failed(serial, off)
-            # Otherwise the off went through, so the unit is leaving bypass.
             raise
 
 
