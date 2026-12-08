@@ -307,6 +307,16 @@ IN_SERVICE = {
         "actual_state_dealer_bypass": 0,
     },
 }
+# Neither valve reading reported, so the unit's own state is unknown and the
+# switch shows only what the pending commands say.
+UNREPORTED = {
+    **IN_SERVICE,
+    "properties": {
+        k: v
+        for k, v in IN_SERVICE["properties"].items()
+        if k not in ("valve_position_1", "unit_status_tank_1")
+    },
+}
 BYPASSED = {
     **IN_SERVICE,
     "properties": {
@@ -463,13 +473,14 @@ def _timed_bypass(hass):
 async def test_a_refused_command_leaves_a_later_one_showing(hass, config_entry):
     """The switch's off was still waiting on the cloud when the timed bypass
     went through. The off then failed, and putting back what was pending
-    before it wiped the timed bypass's on."""
-    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    before it wiped the timed bypass's on. The unit reports neither, so only
+    the queue decides what shows."""
+    await _setup(hass, config_entry, devices=[UNREPORTED])
     started, release, refuse = _held_refusal()
     with (
         patch(BYPASS_OFF, side_effect=refuse),
         patch(BYPASS_TIMED, return_value="CC"),
-        patch(DEVICES, return_value=[IN_SERVICE]),
+        patch(DEVICES, return_value=[UNREPORTED]),
     ):
         turn_off = _switch_off(hass)
         await started.wait()
@@ -532,6 +543,92 @@ async def test_a_refused_command_keeps_a_report_that_came_meanwhile(hass, config
     await hass.async_block_till_done()
 
     await _refresh(hass, config_entry, [BYPASSED])
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_a_refused_command_does_not_hold_the_window_open(
+    hass, config_entry, freezer
+):
+    """Each refused command started the window again, so a retrying automation
+    during a cloud outage kept an ignored command showing indefinitely."""
+    entry = _slow_poll_entry(config_entry, 3600)
+    await _setup(hass, entry, devices=[BYPASSED])
+    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[BYPASSED]):
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
+        )
+    with patch(DEVICES, return_value=[BYPASSED]):
+        await _tick(hass, freezer, 4.5)
+        with (
+            patch(BYPASS_ON, side_effect=CulliganError("nope")),
+            pytest.raises(HomeAssistantError),
+        ):
+            await hass.services.async_call(
+                "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+            )
+        assert hass.states.get(SWITCH).state == "off"
+
+        # Five minutes after the only accepted command, not after the refusal.
+        await _tick(hass, freezer, 1)
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_a_refusal_takes_out_its_own_command_not_an_equal_one(hass, config_entry):
+    """On, off, on, with the last on refused: the queue holds two ons, and the
+    refusal must take out the second, leaving off as the newest command."""
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    coordinator = config_entry.runtime_data
+    first = coordinator.bypass_commanded(SERIAL, True)
+    coordinator.bypass_commanded(SERIAL, False)
+    refused = coordinator.bypass_commanded(SERIAL, True)
+
+    coordinator.bypass_command_failed(SERIAL, refused)
+    assert coordinator.bypass_shown(SERIAL, True) is False
+    # The first on is still awaited, so a report reading off clears nothing.
+    await _refresh(hass, config_entry, [IN_SERVICE])
+    assert coordinator.bypass_shown(SERIAL, True) is False
+    assert first.wanted is True
+
+
+async def test_one_report_clears_a_repeated_command(hass, config_entry):
+    """On twice: one report of the bypass answers both."""
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    coordinator = config_entry.runtime_data
+    coordinator.bypass_commanded(SERIAL, True)
+    coordinator.bypass_commanded(SERIAL, True)
+    await _refresh(hass, config_entry, [BYPASSED])
+
+    # Nothing is pending, so the unit's next report shows at once.
+    await _refresh(hass, config_entry, [IN_SERVICE])
+    assert hass.states.get(SWITCH).state == "off"
+
+
+async def test_a_command_sent_during_the_window_end_read_keeps_showing(
+    hass, config_entry, freezer
+):
+    """The window ended and the unit was being read again when a timed bypass
+    was recorded. The end of the old window must not clear the new command."""
+    entry = _slow_poll_entry(config_entry, 3600)
+    await _setup(hass, entry, devices=[IN_SERVICE])
+    with patch(BYPASS_ON, return_value="CC"), patch(DEVICES, return_value=[IN_SERVICE]):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def _held_read(*_args):
+        started.set()
+        await release.wait()
+        return [IN_SERVICE]
+
+    with patch(DEVICES, side_effect=_held_read):
+        freezer.tick(timedelta(minutes=5, seconds=1))
+        async_fire_time_changed(hass)
+        await started.wait()
+        # What the bypass_timed action records before it sends.
+        entry.runtime_data.bypass_commanded(SERIAL, True)
+        release.set()
+        await hass.async_block_till_done()
     assert hass.states.get(SWITCH).state == "on"
 
 

@@ -41,10 +41,13 @@ class BypassCommand:
     """One bypass command sent to the cloud.
 
     Compared by identity, so a refused command can be taken out of the queue
-    without taking out another that asked for the same state.
+    without taking out another that asked for the same state. It keeps the
+    window it started and the one it replaced, so a refusal can put that back.
     """
 
     wanted: bool
+    until: datetime.datetime
+    replaced_until: datetime.datetime | None = None
 
 
 @dataclass
@@ -129,11 +132,13 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Returns the command, for bypass_command_failed. Each command starts
         the window again.
         """
-        command = BypassCommand(wanted)
+        until = dt_util.utcnow() + BYPASS_PENDING_FOR
+        pending = self._bypass_pending.get(serial)
+        command = BypassCommand(wanted, until, pending.until if pending else None)
         if self._bypass_stopped:
             return command
-        until = dt_util.utcnow() + BYPASS_PENDING_FOR
-        pending = self._bypass_pending.setdefault(serial, PendingBypass([], until))
+        if pending is None:
+            pending = self._bypass_pending[serial] = PendingBypass([], until)
         pending.awaiting.append(command)
         pending.until = until
         self._schedule_bypass_expiry(serial, pending)
@@ -141,12 +146,21 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @callback
     def bypass_command_failed(self, serial: str, command: BypassCommand) -> None:
-        """Take a command the cloud refused out of the queue, and only it."""
+        """Take a command the cloud refused out of the queue, and only it.
+
+        The window it started goes too, unless a later command started one:
+        otherwise each refusal would show the commands around it 5 minutes
+        longer.
+        """
         pending = self._bypass_pending.get(serial)
         if pending is not None and command in pending.awaiting:
             pending.awaiting.remove(command)
             if not pending.awaiting:
                 self._clear_bypass_pending(serial)
+            elif pending.until == command.until and command.replaced_until:
+                # A window already over expires at once, re-reading the unit.
+                pending.until = command.replaced_until
+                self._schedule_bypass_expiry(serial, pending)
         self.async_update_listeners()
 
     @callback
@@ -198,7 +212,7 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._clear_bypass_pending(serial)
 
     async def async_shutdown(self) -> None:
-        """Cancel the pending-bypass timers too, at unload and at stop."""
+        """Cancel the pending-bypass timers too, at unload."""
         self._bypass_stopped = True
         for serial in list(self._bypass_pending):
             self._clear_bypass_pending(serial)
