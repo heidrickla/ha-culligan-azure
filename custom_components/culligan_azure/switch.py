@@ -86,8 +86,14 @@ class CulliganBypassSwitch(CulliganEntity, SwitchEntity):
         self._attr_unique_id = f"{serial}_bypass_switch"
 
     @property
+    def datapoints(self) -> dict[str, Any]:
+        # The latest poll's readings, even before the poll publishes them: it
+        # clears the pending command they confirm as it reads them.
+        return self.coordinator.bypass_report(self._serial)[0]
+
+    @property
     def _measured(self) -> bool:
-        return bool(self.health.get("bypass_measured"))
+        return self.coordinator.bypass_report(self._serial)[1]
 
     def _reported(self) -> bool | None:
         # On for a timed bypass too, though turning the switch on starts a

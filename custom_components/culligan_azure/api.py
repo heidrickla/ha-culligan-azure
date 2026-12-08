@@ -96,6 +96,10 @@ class CulliganApiClient:
                         f"login failed: HTTP {resp.status} {_error_detail(body)}"
                     )
                 self._token = body["data"]["accessToken"]
+        except TimeoutError as err:
+            # aiohttp's total timeout raises a bare TimeoutError, not a
+            # ClientError, and it would reach the user untranslated.
+            raise CulliganError("login timed out") from err
         except (aiohttp.ClientError, ValueError) as err:
             raise CulliganError(f"login transport error: {err}") from err
 
@@ -134,6 +138,8 @@ class CulliganApiClient:
                     raise CulliganError(f"{method} {path}: non-object response")
                 parsed: dict[str, Any] = body
                 return parsed
+        except TimeoutError as err:
+            raise CulliganError(f"{method} {path}: timed out") from err
         except (aiohttp.ClientError, ValueError) as err:
             raise CulliganError(f"{method} {path}: transport error: {err}") from err
 

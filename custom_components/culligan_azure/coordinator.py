@@ -128,10 +128,22 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # One bypass command at a time per serial, in the order recorded, so
         # the cloud queues them in the order the pending queue expects.
         self._bypass_locks: dict[str, asyncio.Lock] = {}
-        # Each softener's telemetry from the latest poll, kept as soon as the
-        # poll reads it. A poll clears the commands its report shows before
-        # it publishes self.data, so a start in between must read this one.
-        self._bypass_report: dict[str, dict[str, Any]] = {}
+        # Each softener's telemetry from the latest poll, and whether its
+        # model's bypass readings were measured, kept as soon as the poll
+        # reads them. A poll clears the commands its report shows before it
+        # publishes self.data, so the switch and a start in between must read
+        # this one.
+        self._bypass_report: dict[str, tuple[dict[str, Any], bool]] = {}
+
+    def bypass_report(self, serial: str) -> tuple[dict[str, Any], bool]:
+        """The latest telemetry read for `serial`, and whether its model's
+        bypass readings were measured."""
+        report = self._bypass_report.get(serial)
+        if report is not None:
+            return report
+        entry: dict[str, Any] = (self.data or {}).get(serial, {})
+        datapoints: dict[str, Any] = entry.get("datapoints", {})
+        return datapoints, bool(entry.get("health", {}).get("bypass_measured"))
 
     def bypass_shown(self, serial: str, reported: bool | None) -> bool | None:
         """The bypass state to show: the latest command until the unit has
@@ -152,9 +164,7 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             earlier = awaiting[: awaiting.index(before)] if before in awaiting else []
             if earlier:
                 return earlier[-1].wanted, earlier[-1].kind
-        datapoints = self._bypass_report.get(serial)
-        if datapoints is None:
-            datapoints = (self.data or {}).get(serial, {}).get("datapoints", {})
+        datapoints, _measured = self.bypass_report(serial)
         return health.is_bypassed(datapoints), health.bypass_mode(datapoints)
 
     def _bypass_replaced(self, serial: str, command: BypassCommand) -> bool:
@@ -355,7 +365,7 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             summary = health.summary(datapoints, now_year=now_year)
             # Which bypass readings to trust depends on the model.
             summary["bypass_measured"] = health.bypass_measured(dev)
-            self._bypass_report[serial] = datapoints
+            self._bypass_report[serial] = (datapoints, summary["bypass_measured"])
             self._observe_bypass(
                 serial, health.bypassed_on(datapoints, summary["bypass_measured"])
             )
@@ -504,6 +514,9 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # cancelled: the unit is carrying it out.
             if not accepted:
                 self.bypass_command_failed(serial, command)
+            else:
+                # The cancelled refresh may have changed availability.
+                self.async_update_listeners()
             raise
 
     async def async_start_bypass(
@@ -524,8 +537,9 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         have gone out or been refused, so a refused off ahead of it does not
         leave the other kind running and this start ignored.
 
-        If the off is accepted and the start is not, the error says so: the
-        unit is then leaving the bypass it was in, not staying in it.
+        If the off is accepted and the start fails, refused or timed out, the
+        error says so: the unit is then leaving the bypass it was in, not
+        staying in it.
         """
         on = self.bypass_commanded(serial, True, kind)
         self.async_update_listeners()
@@ -533,8 +547,7 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         off_accepted = on_accepted = False
         try:
             async with self._bypass_lock(serial):
-                entry: dict[str, Any] = (self.data or {}).get(serial, {})
-                measured = bool(entry.get("health", {}).get("bypass_measured"))
+                _datapoints, measured = self.bypass_report(serial)
                 bypassed, running = self._bypass_expected(serial, on)
                 if measured and bypassed and running != kind:
                     off = self.bypass_commanded(serial, False, before=on)
@@ -572,6 +585,9 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.bypass_command_failed(serial, on)
             if off is not None and not off_accepted:
                 self.bypass_command_failed(serial, off)
+            if on_accepted:
+                # The cancelled refresh may have changed availability.
+                self.async_update_listeners()
             raise
 
 

@@ -9,6 +9,7 @@ exactly what a mock library gets to define, and those are the branches worth
 proving against a real socket.
 """
 
+import asyncio
 import datetime
 import socket
 
@@ -366,3 +367,35 @@ def test_the_request_id_mirrors_the_apps_format():
     # so the timestamp is deliberately naive.
     assert "+" not in request_id
     assert len(request_id.rsplit("-", 1)[1]) == 8
+
+
+@pytest.fixture
+async def slow_cloud(monkeypatch):
+    """A cloud that answers nothing in time."""
+
+    async def _slow(_request):
+        await asyncio.sleep(5)
+        return web.json_response({})
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", _slow)
+    server = TestServer(app)
+    await server.start_server()
+    monkeypatch.setattr(api, "BASE_URL", str(server.make_url("")).rstrip("/"))
+    monkeypatch.setattr(api, "REQUEST_TIMEOUT", 0.05)
+    yield
+    await server.close()
+
+
+async def test_a_login_that_times_out_is_an_error(slow_cloud, session):
+    """aiohttp's total timeout raises a bare TimeoutError, which reached the
+    user untranslated."""
+    with pytest.raises(api.CulliganError, match="timed out"):
+        await make_client(session).async_login()
+
+
+async def test_a_command_that_times_out_is_an_error(slow_cloud, session):
+    client = make_client(session)
+    client._token = "token-1"
+    with pytest.raises(api.CulliganError, match="timed out"):
+        await client.async_bypass_permanent(SERIAL)

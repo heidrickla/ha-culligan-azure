@@ -77,7 +77,7 @@
       "message": "The command was not accepted: {error}"
     },
     "bypass_start_refused": {
-      "message": "The running bypass was ended, but the new one was not accepted, so the softener is going back into service: {error}"
+      "message": "The running bypass was ended, but the new one failed, so the softener is going back into service unless it started: {error}"
     },
     "auth_failed": {
       "message": "Culligan rejected the stored credentials ({error}); re-authentication has been started."

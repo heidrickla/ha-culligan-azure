@@ -475,6 +475,13 @@ def _held_refusal() -> tuple[
     return started, release, _refuse
 
 
+async def _reached(checkpoint: asyncio.Event) -> None:
+    """Wait for a test's checkpoint, failing rather than hanging if the code
+    under test never gets there."""
+    async with asyncio.timeout(5):
+        await checkpoint.wait()
+
+
 def _switch_becomes(hass: HomeAssistant, state: str) -> asyncio.Event:
     """An event set when the switch next shows `state`. A command records
     what it will show before it waits its turn to be sent, so this says it
@@ -532,10 +539,10 @@ async def test_a_refused_command_leaves_a_later_one_showing(hass, config_entry):
         patch(DEVICES, return_value=[UNREPORTED]),
     ):
         turn_off = _switch_off(hass)
-        await started.wait()
+        await _reached(started)
         shown_on = _switch_becomes(hass, "on")
         timed = _timed_bypass(hass)
-        await shown_on.wait()
+        await _reached(shown_on)
         # Sent after the off, so the cloud queues them in that order too.
         timed_sent.assert_not_awaited()
         release.set()
@@ -560,14 +567,14 @@ async def test_two_refused_commands_bring_neither_back(hass, config_entry):
         patch(DEVICES, return_value=[TIMED]),
     ):
         turn_off = _switch_off(hass)
-        await off_started.wait()
+        await _reached(off_started)
         shown_on = _switch_becomes(hass, "on")
         timed = _timed_bypass(hass)
-        await shown_on.wait()
+        await _reached(shown_on)
         off_release.set()
         with pytest.raises(HomeAssistantError):
             await turn_off
-        await timed_started.wait()
+        await _reached(timed_started)
         timed_release.set()
         with pytest.raises(HomeAssistantError):
             await timed
@@ -591,7 +598,7 @@ async def test_a_refused_command_keeps_a_report_that_came_meanwhile(hass, config
         patch(DEVICES, return_value=[IN_SERVICE]),
     ):
         timed = _timed_bypass(hass)
-        await started.wait()
+        await _reached(started)
         # Not _refresh: waiting for every task would wait on the held command.
         await config_entry.runtime_data.async_refresh()
         release.set()
@@ -685,7 +692,7 @@ async def test_a_command_sent_during_the_window_end_read_keeps_showing(
     with patch(DEVICES, side_effect=_held_read):
         freezer.tick(timedelta(minutes=5, seconds=1))
         async_fire_time_changed(hass)
-        await started.wait()
+        await _reached(started)
         # What the bypass_timed action records before it sends.
         entry.runtime_data.bypass_commanded(SERIAL, True)
         release.set()
@@ -991,10 +998,10 @@ async def test_a_turn_off_during_the_gap_replaces_the_start(hass, config_entry):
         patch(DEVICES, return_value=[BYPASSED]),
     ):
         start = _timed_bypass(hass)
-        await first_off.wait()
+        await _reached(first_off)
         shown_off = _switch_becomes(hass, "off")
         turn_off = _switch_off(hass)
-        await shown_off.wait()
+        await _reached(shown_off)
         release.set()
         await start
         await turn_off
@@ -1024,7 +1031,7 @@ async def test_a_start_cancelled_in_the_gap_does_not_show_on(hass, config_entry)
     ):
         turn_on = _switch_on(hass)
         # The start is now waiting out the gap.
-        await off_done.wait()
+        await _reached(off_done)
         turn_on.cancel()
         with pytest.raises(asyncio.CancelledError):
             await turn_on
@@ -1083,10 +1090,10 @@ async def test_a_refused_off_ahead_of_a_start_still_ends_the_other_kind(
         patch(DEVICES, return_value=[BYPASSED]),
     ):
         turn_off = _switch_off(hass)
-        await started.wait()
+        await _reached(started)
         shown_on = _switch_becomes(hass, "on")
         start = _timed_bypass(hass)
-        await shown_on.wait()
+        await _reached(shown_on)
         release.set()
         with pytest.raises(HomeAssistantError):
             await turn_off
@@ -1117,10 +1124,10 @@ async def test_a_cancelled_command_in_the_gap_does_not_drop_the_start(
         patch(DEVICES, return_value=[BYPASSED]),
     ):
         start = _timed_bypass(hass)
-        await first_off.wait()
+        await _reached(first_off)
         shown_off = _switch_becomes(hass, "off")
         turn_off = _switch_off(hass)
-        await shown_off.wait()
+        await _reached(shown_off)
         turn_off.cancel()
         with pytest.raises(asyncio.CancelledError):
             await turn_off
@@ -1162,7 +1169,7 @@ async def test_an_accepted_off_stays_when_the_refresh_is_cancelled(hass, config_
         patch(DEVICES, side_effect=_held_read),
     ):
         turn_on = _switch_on(hass)
-        await reading.wait()
+        await _reached(reading)
         turn_on.cancel()
         with pytest.raises(asyncio.CancelledError):
             await turn_on
@@ -1200,11 +1207,13 @@ async def test_an_accepted_command_stays_when_the_refresh_is_cancelled(
                 "switch", service, {"entity_id": SWITCH}, blocking=True
             )
         )
-        await reading.wait()
+        await _reached(reading)
         command.cancel()
         with pytest.raises(asyncio.CancelledError):
             await command
         release.set()
+    # The cancelled read failed, and the switch says so at once.
+    assert hass.states.get(SWITCH).state == "unavailable"
     await _refresh(hass, config_entry, [device])
     assert hass.states.get(SWITCH).state == shown
 
@@ -1244,13 +1253,79 @@ async def test_a_start_during_a_poll_reads_the_report_that_poll_cleared(
         patch(DATAPOINTS, side_effect=_other),
     ):
         poll = hass.async_create_task(coordinator.async_refresh())
-        await reading.wait()
+        await _reached(reading)
         await hass.services.async_call(
             "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
         )
         release.set()
         await poll
     assert sent == ["off", "permanent"]
+
+
+async def test_a_start_during_a_poll_reads_that_polls_model_too(hass, config_entry):
+    """The published entry had no model and the serial no GBX2 prefix. The
+    poll in progress had read the model and a timed bypass, but the start
+    took the model from the published entry and sent permanent alone."""
+    unnamed = {**IN_SERVICE, "model": None}
+    with patch(DATAPOINTS, return_value={}):
+        await _setup(hass, config_entry, devices=[unnamed, OTHER])
+    coordinator = config_entry.runtime_data
+    sent, off, permanent, _timed = _sent_in_order()
+    reading, release = asyncio.Event(), asyncio.Event()
+    held = True
+
+    async def _other(*_args: object) -> dict[str, Any]:
+        nonlocal held
+        if held:
+            held = False
+            reading.set()
+            await release.wait()
+        return {}
+
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_ON, permanent),
+        patch(DEVICES, return_value=[TIMED, OTHER]),
+        patch(DATAPOINTS, side_effect=_other),
+    ):
+        poll = hass.async_create_task(coordinator.async_refresh())
+        await _reached(reading)
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+        release.set()
+        await poll
+    assert sent == ["off", "permanent"]
+
+
+async def test_the_switch_reads_the_report_that_cleared_its_command(hass, config_entry):
+    """A poll read the timed bypass and cleared the pending command for it,
+    then waited on a second softener. Anything that updated the entities
+    meanwhile showed the published data: in service, so off."""
+    with patch(DATAPOINTS, return_value={}):
+        await _setup(hass, config_entry, devices=[IN_SERVICE, OTHER])
+    coordinator = config_entry.runtime_data
+    coordinator.bypass_commanded(SERIAL, True, "timed").sent = True
+    reading, release = asyncio.Event(), asyncio.Event()
+
+    async def _other(*_args: object) -> dict[str, Any]:
+        reading.set()
+        await release.wait()
+        return {}
+
+    with (
+        patch(DEVICES, return_value=[TIMED, OTHER]),
+        patch(DATAPOINTS, side_effect=_other),
+    ):
+        poll = hass.async_create_task(coordinator.async_refresh())
+        await _reached(reading)
+        coordinator.async_update_listeners()
+        switch = hass.states.get(SWITCH)
+        assert switch.state == "on"
+        assert switch.attributes["mode"] == "timed"
+        release.set()
+        await poll
 
 
 async def test_a_refused_bypass_command_shows_the_real_state(hass, config_entry):
