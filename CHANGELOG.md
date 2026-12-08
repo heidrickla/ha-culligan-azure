@@ -7,7 +7,7 @@ All notable changes to this integration are recorded here. The format follows [K
 ### Changed
 
 - Breaking: the `bypass_timed` action now takes only 30, 60, 90, 120, or 180 minutes, the lengths the app offers, from a list. An automation or script that passes any other length, or a part minute, now fails with an invalid-data error instead of reporting success. On a GBX2 the cloud accepted 15, 45, and 240, but the softener never entered bypass, so those calls never worked.
-- The Bypass switch shows the commanded state for up to 5 minutes after a command, until the unit reports it. The unit reports a change about one poll later, and until then a second press repeated the command instead of reversing it.
+- The Bypass switch shows the commanded state for up to 5 minutes after a command, until the unit reports it. The unit reports a change about one poll later, and until then a second press repeated the command instead of reversing it. A timed bypass started in that time replaces the switch's command. After an on and then an off, it shows off until the unit has reported both, so a report from before the commands cannot end it early. At 5 minutes it returns to the reported state without waiting for the next poll.
 - Requires Home Assistant 2026.9.0. The integration imports probatio, the schema library Home Assistant replaced voluptuous with in 2026.9, instead of relying on Home Assistant aliasing `voluptuous` to it at startup.
 - Tests run against Home Assistant 2026.10.4 (pytest-homeassistant-custom-component 0.13.375), and look devices up with `async_get_devices` and `async_get_device_by_identifier`, since `async_get_device` raises there.
 

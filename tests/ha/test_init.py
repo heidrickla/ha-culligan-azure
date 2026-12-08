@@ -399,9 +399,12 @@ async def test_a_length_the_app_does_not_offer_is_refused(hass, config_entry, du
     bypass.assert_not_awaited()
 
 
-@pytest.mark.parametrize("duration", [30.5, "30.5", True, "thirty", "nan"])
+@pytest.mark.parametrize(
+    "duration", [30.5, "30.5", True, "thirty", "nan", "inf", "30.000000000000001"]
+)
 async def test_a_part_minute_or_non_number_is_refused(hass, config_entry, duration):
-    """vol.Coerce(int) turned 30.5 into a 30-minute bypass."""
+    """vol.Coerce(int) turned 30.5 into a 30-minute bypass, and float() rounds
+    "30.000000000000001" to 30."""
     await _setup(hass, config_entry)
 
     with patch(BYPASS, return_value="ok") as bypass, pytest.raises(vol.Invalid):

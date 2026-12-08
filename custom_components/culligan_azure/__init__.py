@@ -8,6 +8,7 @@ newer Culligan hardware was migrated to Azure IoT and cannot use it.
 from __future__ import annotations
 
 import logging
+from decimal import Decimal
 from typing import Any
 
 import probatio as vol
@@ -60,14 +61,16 @@ def _whole_minutes(value: Any) -> int:
     """A whole number of minutes, from the select's string or a number.
 
     vol.Coerce(int) would turn 30.5 into 30 and start a bypass nobody asked for.
+    A string is read as an exact decimal, not a float: float() rounds
+    "30.000000000000001" to 30.0, which would pass.
     """
     if isinstance(value, bool):
         raise vol.Invalid("duration must be a whole number of minutes")
     try:
-        number = float(value)
-    except (TypeError, ValueError) as err:
+        number = Decimal(value) if isinstance(value, str) else Decimal(float(value))
+    except (TypeError, ValueError, ArithmeticError) as err:
         raise vol.Invalid("duration must be a whole number of minutes") from err
-    if not number.is_integer():
+    if not number.is_finite() or number != number.to_integral_value():
         raise vol.Invalid("duration must be a whole number of minutes")
     return int(number)
 
@@ -195,9 +198,11 @@ def _register_services(hass: HomeAssistant) -> None:
         """
         serial = call.data["serial_number"]
         coord = _find_coordinator(serial)
-        await coord.async_send_and_refresh(
-            coord.client.async_bypass_timed(serial, call.data["duration"])
+        # A timed bypass reads on, and replaces a switch command still pending.
+        await coord.async_send_bypass(
+            serial, True, coord.client.async_bypass_timed(serial, call.data["duration"])
         )
+        coord.async_update_listeners()
 
     async def _set_clock(call: ServiceCall) -> None:
         serial = call.data["serial_number"]

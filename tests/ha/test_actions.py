@@ -9,8 +9,13 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
+from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.culligan_azure.api import CulliganAuthError, CulliganError
 from custom_components.culligan_azure.const import DOMAIN
@@ -27,6 +32,8 @@ SET_SALT = f"{CLIENT}.async_set_salt_level"
 AWAY = f"{CLIENT}.async_set_away_mode"
 BYPASS_ON = f"{CLIENT}.async_bypass_permanent"
 BYPASS_OFF = f"{CLIENT}.async_bypass_off"
+BYPASS_TIMED = f"{CLIENT}.async_bypass_timed"
+SWITCH = "switch.softener_bypass"
 
 
 async def _setup(hass, entry, devices=None):
@@ -334,10 +341,11 @@ async def test_the_bypass_switch_shows_a_command_before_the_unit_reports_it(
     await _refresh(hass, config_entry, [IN_SERVICE])
     assert hass.states.get("switch.softener_bypass").state == "on"
 
-    # Once the unit reports it, the reading takes over.
+    # Once the unit reports it, the reading takes over at once, well inside
+    # the five minutes a command shows for.
     await _refresh(hass, config_entry, [BYPASSED])
     assert hass.states.get("switch.softener_bypass").state == "on"
-    freezer.tick(timedelta(minutes=10))
+    freezer.tick(timedelta(seconds=30))
     await _refresh(hass, config_entry, [IN_SERVICE])
     assert hass.states.get("switch.softener_bypass").state == "off"
 
@@ -360,6 +368,116 @@ async def test_a_command_the_unit_never_acts_on_stops_showing(
     switch = hass.states.get("switch.softener_bypass")
     assert switch.state == "on"
     assert switch.attributes["mode"] == "permanent"
+
+
+async def test_a_command_the_unit_never_acts_on_stops_showing_without_a_poll(
+    hass, config_entry, freezer
+):
+    """At the hourly poll interval the next poll could be an hour away, so the
+    end of the five minutes puts the reported state back by itself."""
+    hourly = MockConfigEntry(
+        domain=DOMAIN,
+        title=config_entry.title,
+        unique_id=config_entry.unique_id,
+        data=config_entry.data,
+        options={CONF_SCAN_INTERVAL: 3600},
+    )
+    await _setup(hass, hourly, devices=[BYPASSED])
+    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[BYPASSED]):
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
+        )
+    assert hass.states.get(SWITCH).state == "off"
+
+    with patch(DEVICES, return_value=[BYPASSED]) as poll:
+        freezer.tick(timedelta(minutes=4))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert hass.states.get(SWITCH).state == "off"
+
+        freezer.tick(timedelta(minutes=2))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert hass.states.get(SWITCH).state == "on"
+    poll.assert_not_called()
+
+
+async def test_a_timed_bypass_replaces_a_pending_turn_off(hass, config_entry):
+    """Off, then a timed bypass before the unit reported the off: the switch
+    showed off until the off's five minutes ran out."""
+    await _setup(hass, config_entry, devices=[BYPASSED])
+    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[BYPASSED]):
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
+        )
+    assert hass.states.get(SWITCH).state == "off"
+
+    with (
+        patch(BYPASS_TIMED, return_value="CC"),
+        patch(DEVICES, return_value=[BYPASSED]),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "bypass_timed",
+            {"serial_number": SERIAL, "duration": 30},
+            blocking=True,
+        )
+    assert hass.states.get(SWITCH).state == "on"
+
+    await _refresh(hass, config_entry, [BYPASSED])
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_a_quick_reversal_is_not_cleared_by_the_report_before_it(
+    hass, config_entry
+):
+    """On, then off, before the unit reported the on. The report from before
+    either command reads off, and cleared the pending off, so the on that
+    followed it showed though off was the last command."""
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    with (
+        patch(BYPASS_ON, return_value="CC"),
+        patch(BYPASS_OFF, return_value="CC"),
+        patch(DEVICES, return_value=[IN_SERVICE]),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
+        )
+    assert hass.states.get(SWITCH).state == "off"
+
+    # The unit works through the queue: the on, then the off.
+    await _refresh(hass, config_entry, [IN_SERVICE])
+    assert hass.states.get(SWITCH).state == "off"
+    await _refresh(hass, config_entry, [BYPASSED])
+    assert hass.states.get(SWITCH).state == "off"
+    await _refresh(hass, config_entry, [IN_SERVICE])
+    assert hass.states.get(SWITCH).state == "off"
+
+    # Both are reported, so a bypass started at the unit now shows.
+    await _refresh(hass, config_entry, [BYPASSED])
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_a_refused_timed_bypass_puts_back_the_pending_command(hass, config_entry):
+    await _setup(hass, config_entry, devices=[BYPASSED])
+    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[BYPASSED]):
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
+        )
+    with (
+        patch(BYPASS_TIMED, side_effect=CulliganError("nope")),
+        pytest.raises(HomeAssistantError),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "bypass_timed",
+            {"serial_number": SERIAL, "duration": 30},
+            blocking=True,
+        )
+    assert hass.states.get(SWITCH).state == "off"
 
 
 async def test_a_refused_bypass_command_shows_the_real_state(hass, config_entry):

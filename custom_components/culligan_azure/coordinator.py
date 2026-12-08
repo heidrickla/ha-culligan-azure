@@ -5,12 +5,14 @@ from __future__ import annotations
 import datetime
 import logging
 from collections.abc import Awaitable
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -27,6 +29,28 @@ STORAGE_KEY = f"{DOMAIN}_resin_history"
 # Resin fade is a multi-month signal. Sampling more than daily just fills the
 # store with noise -- prune() thins to one per day anyway.
 SAMPLE_INTERVAL_SECONDS = 6 * 3600
+
+# How long a bypass command shows before the unit has reported it. On a GBX2
+# each command showed by the next poll, about two minutes later. The unit
+# reports nothing sooner.
+BYPASS_PENDING_FOR = datetime.timedelta(minutes=5)
+
+
+@dataclass
+class PendingBypass:
+    """Bypass commands sent to one softener that its reports have not shown.
+
+    The cloud accepting a command means it was queued, not carried out, so the
+    unit works through them in order. `awaiting` holds the states commanded,
+    oldest first, with a repeat of the last one merged into it. A report clears
+    only the oldest, and only when it shows that state. A report from before an
+    on-then-off cannot then clear the off: it shows off while on is still the
+    oldest awaited.
+    """
+
+    awaiting: list[bool]
+    until: datetime.datetime
+    cancel_expiry: CALLBACK_TYPE | None = None
 
 
 class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -65,6 +89,84 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Repair issue ids currently raised, so each poll can clear the ones
         # that no longer apply without walking the whole issue registry.
         self._clock_issues: set[str] = set()
+        # Bypass commands not yet reported, per serial. Kept here rather than
+        # on the switch so the switch and the bypass_timed action share them.
+        self._bypass_pending: dict[str, PendingBypass] = {}
+
+    def bypass_shown(self, serial: str, reported: bool | None) -> bool | None:
+        """The bypass state to show: the latest command until the unit has
+        reported it or the pending window has passed, else the report."""
+        pending = self._bypass_pending.get(serial)
+        if pending is None or dt_util.utcnow() >= pending.until:
+            return reported
+        return pending.awaiting[-1]
+
+    @callback
+    def bypass_commanded(self, serial: str, wanted: bool) -> PendingBypass | None:
+        """Record a bypass command about to be sent.
+
+        Returns what was pending before, for bypass_command_failed.
+        """
+        previous = self._bypass_pending.get(serial)
+        awaiting = list(previous.awaiting) if previous is not None else []
+        if not awaiting or awaiting[-1] is not wanted:
+            awaiting.append(wanted)
+        self._set_bypass_pending(
+            serial,
+            PendingBypass(awaiting, dt_util.utcnow() + BYPASS_PENDING_FOR),
+        )
+        return previous
+
+    @callback
+    def bypass_command_failed(
+        self, serial: str, previous: PendingBypass | None
+    ) -> None:
+        """Put back what was pending before a command the cloud refused."""
+        if previous is None or dt_util.utcnow() >= previous.until:
+            self._clear_bypass_pending(serial)
+        else:
+            self._set_bypass_pending(serial, previous)
+        self.async_update_listeners()
+
+    @callback
+    def _set_bypass_pending(self, serial: str, pending: PendingBypass) -> None:
+        self._clear_bypass_pending(serial)
+
+        @callback
+        def _expired(_now: datetime.datetime) -> None:
+            # Without this the command would show until the next poll, which
+            # can be an hour away, though the unit never acted on it.
+            if self._bypass_pending.get(serial) is pending:
+                del self._bypass_pending[serial]
+                self.async_update_listeners()
+
+        pending.cancel_expiry = async_track_point_in_utc_time(
+            self.hass, _expired, pending.until
+        )
+        self._bypass_pending[serial] = pending
+
+    @callback
+    def _clear_bypass_pending(self, serial: str) -> None:
+        pending = self._bypass_pending.pop(serial, None)
+        if pending is not None and pending.cancel_expiry is not None:
+            pending.cancel_expiry()
+            pending.cancel_expiry = None
+
+    @callback
+    def _observe_bypass(self, serial: str, reported: bool | None) -> None:
+        """Clear the oldest awaited command once a report shows it."""
+        pending = self._bypass_pending.get(serial)
+        if pending is None or reported is None or reported is not pending.awaiting[0]:
+            return
+        pending.awaiting.pop(0)
+        if not pending.awaiting:
+            self._clear_bypass_pending(serial)
+
+    async def async_shutdown(self) -> None:
+        """Cancel the pending-bypass timers too, at unload and at stop."""
+        for serial in list(self._bypass_pending):
+            self._clear_bypass_pending(serial)
+        await super().async_shutdown()
 
     async def async_load_history(self) -> None:
         """Load persisted resin samples. Must run before the first refresh."""
@@ -149,6 +251,9 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             summary = health.summary(datapoints, now_year=now_year)
             # Which bypass readings to trust depends on the model.
             summary["bypass_measured"] = health.bypass_measured(dev)
+            self._observe_bypass(
+                serial, health.bypassed_on(datapoints, summary["bypass_measured"])
+            )
             summary["resin"] = resin.analyse(self._resin_history.get(serial, []))
             summary["resin_lifetime_capacity"] = resin.capacity_per_cycle_lifetime(
                 datapoints
@@ -256,6 +361,21 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 translation_placeholders={"error": str(err)},
             ) from err
         await self.async_request_refresh()
+
+    async def async_send_bypass(
+        self, serial: str, wanted: bool, coro: Awaitable[Any]
+    ) -> None:
+        """Send a bypass command, showing its state until the unit reports it.
+
+        The switch and the bypass_timed action both send through here, so a
+        later command of either kind replaces what the other left pending.
+        """
+        previous = self.bypass_commanded(serial, wanted)
+        try:
+            await self.async_send_and_refresh(coro)
+        except Exception:
+            self.bypass_command_failed(serial, previous)
+            raise
 
 
 type CulliganConfigEntry = ConfigEntry[CulliganCoordinator]

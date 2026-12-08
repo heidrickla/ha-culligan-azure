@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable
-from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util import dt as dt_util
 
 from .coordinator import CulliganConfigEntry, CulliganCoordinator
 from .discovery import async_add_new_devices
@@ -24,11 +22,6 @@ from .health import (
 
 # Reads come from the coordinator; commands go to the cloud one at a time.
 PARALLEL_UPDATES = 1
-
-# How long the bypass switch shows the state just commanded before the unit has
-# reported it. On a GBX2 each command showed by the next poll, about two
-# minutes later. The unit reports nothing sooner.
-PENDING_FOR = timedelta(minutes=5)
 
 
 async def async_setup_entry(
@@ -92,10 +85,6 @@ class CulliganBypassSwitch(CulliganEntity, SwitchEntity):
     def __init__(self, coordinator: CulliganCoordinator, serial: str) -> None:
         super().__init__(coordinator, serial)
         self._attr_unique_id = f"{serial}_bypass_switch"
-        # The state last commanded and until when to show it. Without it the
-        # switch reads the old state for a poll or two after a command, and
-        # pressing it again repeats the command instead of reversing it.
-        self._pending: tuple[bool, datetime] | None = None
 
     @property
     def _measured(self) -> bool:
@@ -110,9 +99,11 @@ class CulliganBypassSwitch(CulliganEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        if self._pending is not None and dt_util.utcnow() < self._pending[1]:
-            return self._pending[0]
-        return self._reported()
+        # The state last commanded, shared with the bypass_timed action, until
+        # the unit reports it. Without it the switch reads the old state for a
+        # poll or two after a command, and pressing it again repeats the
+        # command instead of reversing it.
+        return self.coordinator.bypass_shown(self._serial, self._reported())
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -125,23 +116,8 @@ class CulliganBypassSwitch(CulliganEntity, SwitchEntity):
             "minutes_remaining": whole(bypass_minutes_remaining(self.datapoints)),
         }
 
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        # The unit has caught up, or it never will.
-        if self._pending is not None and (
-            self._reported() is self._pending[0] or dt_util.utcnow() >= self._pending[1]
-        ):
-            self._pending = None
-        super()._handle_coordinator_update()
-
     async def _async_command(self, wanted: bool, command: Awaitable[Any]) -> None:
-        self._pending = (wanted, dt_util.utcnow() + PENDING_FOR)
-        try:
-            await self.coordinator.async_send_and_refresh(command)
-        except Exception:
-            self._pending = None
-            self.async_write_ha_state()
-            raise
+        await self.coordinator.async_send_bypass(self._serial, wanted, command)
         # The refresh is debounced, so show the commanded state now.
         self.async_write_ha_state()
 
