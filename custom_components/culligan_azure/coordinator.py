@@ -57,6 +57,8 @@ class BypassCommand:
     until: datetime.datetime
     kind: str | None = None
     sent: bool = False
+    # The kind of bypass the unit reported when the command was recorded.
+    seen: str | None = None
 
 
 @dataclass
@@ -159,8 +161,10 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Whether the unit will be bypassed once it has carried out the
         commands pending ahead of `before`, and the kind of bypass if known.
 
-        A start whose kind the unit reports differently, as when the other
-        kind was started from the app, leaves the kind unknown.
+        A start whose kind the unit newly reports differently, as when the
+        other kind was started from the app, leaves the kind unknown. A report
+        unchanged since the start was recorded is the unit not having acted
+        on it yet.
         """
         datapoints, _measured = self.bypass_report(serial)
         reported = health.bypass_mode(datapoints)
@@ -170,7 +174,7 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             earlier = awaiting[: awaiting.index(before)] if before in awaiting else []
             if earlier:
                 last = earlier[-1]
-                if last.kind and reported and reported != last.kind:
+                if last.kind and reported and reported not in (last.kind, last.seen):
                     return True, None
                 return last.wanted, last.kind
         return health.is_bypassed(datapoints), reported
@@ -195,7 +199,9 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         the window again.
         """
         until = dt_util.utcnow() + BYPASS_PENDING_FOR
-        command = BypassCommand(wanted, until, kind)
+        command = BypassCommand(
+            wanted, until, kind, seen=health.bypass_mode(self.bypass_report(serial)[0])
+        )
         if self._bypass_stopped:
             return command
         pending = self._bypass_pending.get(serial)

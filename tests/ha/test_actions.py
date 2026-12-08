@@ -1194,6 +1194,38 @@ async def test_a_start_reported_as_the_other_kind_is_ended_first(hass, config_en
     assert sent == ["permanent", "off", "permanent"]
 
 
+@pytest.mark.parametrize("between", [TIMED, IN_SERVICE])
+async def test_a_report_from_before_a_start_does_not_end_it(
+    hass, config_entry, between
+):
+    """The unit still reports the timed bypass a permanent start replaced, as
+    it does for about 2 min, or reports the off ahead of the start. A second
+    permanent start ended the bypass for 5 s and sent the permanent one
+    again."""
+    await _setup(hass, config_entry, devices=[TIMED])
+    sent, off, permanent, _timed = _sent_in_order()
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_ON, permanent),
+        patch(DEVICES, return_value=[TIMED]),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+    await _refresh(hass, config_entry, [between])
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_ON, permanent),
+        patch(DEVICES, return_value=[between]),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+    assert sent == ["off", "permanent", "permanent"]
+
+
 async def test_a_start_not_yet_reported_is_not_ended_first(hass, config_entry):
     """Until the unit reports a bypass, the pending start's kind stands."""
     await _setup(hass, config_entry, devices=[IN_SERVICE])
