@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
@@ -116,11 +115,6 @@ class CulliganBypassSwitch(CulliganEntity, SwitchEntity):
             "minutes_remaining": whole(bypass_minutes_remaining(self.datapoints)),
         }
 
-    async def _async_command(self, wanted: bool, command: Awaitable[Any]) -> None:
-        await self.coordinator.async_send_bypass(self._serial, wanted, command)
-        # The refresh is debounced, so show the commanded state now.
-        self.async_write_ha_state()
-
     async def async_turn_on(self, **kwargs: Any) -> None:
         # During a timed bypass this ends it first: the unit ignores a
         # permanent bypass while a timed one runs.
@@ -132,6 +126,10 @@ class CulliganBypassSwitch(CulliganEntity, SwitchEntity):
         self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._async_command(
-            False, self.coordinator.client.async_bypass_off(self._serial)
+        await self.coordinator.async_send_bypass(
+            self._serial,
+            False,
+            lambda: self.coordinator.client.async_bypass_off(self._serial),
         )
+        # The refresh is debounced, so show the commanded state now.
+        self.async_write_ha_state()

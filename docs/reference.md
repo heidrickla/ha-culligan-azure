@@ -71,7 +71,7 @@ Units in the table are what the softener reports. The volume, duration, flow, ti
 | Entity | Type | What it does |
 |---|---|---|
 | Away mode | switch | Vacation mode on or off |
-| Bypass | switch | Turns a permanent bypass on or off, and off also ends a timed one. On a GBX2, turning it on during a timed bypass ends that first and starts the permanent one 5 s later, since the unit ignores a permanent bypass while a timed one runs. On a GBX2 it reads on during either kind of bypass, with attributes `mode` (`permanent` or `timed`) and `minutes_remaining` (timed only, as of the unit's last report). Other models read the `actual_state_dealer_bypass` flag first, and the valve readings when those show a bypass or the flag is not reported. After a command from the switch or the `bypass_timed` action, it shows the commanded state for up to 5 minutes, until the unit reports it. While bypassed the house receives unsoftened water |
+| Bypass | switch | Turns a permanent bypass on or off, and off also ends a timed one. On a GBX2, turning it on during a timed bypass ends that first and starts the permanent one 5 s later, since the unit ignores a permanent bypass while a timed one runs. It goes by the last command until the unit reports it, ends a bypass of unknown kind too, and skips the start if another command comes in during the 5 s. Commands to one softener go out one at a time, in the order given. On a GBX2 it reads on during either kind of bypass, with attributes `mode` (`permanent` or `timed`) and `minutes_remaining` (timed only, as of the unit's last report). Other models read the `actual_state_dealer_bypass` flag first, and the valve readings when those show a bypass or the flag is not reported. After a command from the switch or the `bypass_timed` action, it shows the commanded state for up to 5 minutes, until the unit reports it. While bypassed the house receives unsoftened water |
 | Salt level | number | Tell the unit how full the tank is after a refill: 0, 25, 50, 75 or 100 % |
 | Regenerate now | button | Starts a cycle immediately. Uses salt and backwash water |
 | Schedule regeneration | button | Regenerates at the next scheduled time |
@@ -88,7 +88,7 @@ Both actions name the softener by serial number. The serial is on the device pag
 
 #### `culligan_azure.bypass_timed`
 
-Bypass for a fixed number of minutes, after which the unit returns to softening on its own. While bypassed the house receives unsoftened water. On a GBX2 in a permanent bypass, the action ends that first and starts the timed one 5 s later, since the unit ignores a timed bypass while a permanent one runs. During a timed bypass it sends the new one as it is; whether the unit takes a new length then has not been tested.
+Bypass for a fixed number of minutes, after which the unit returns to softening on its own. While bypassed the house receives unsoftened water. On a GBX2 in a permanent bypass, the action ends that first and starts the timed one 5 s later, since the unit ignores a timed bypass while a permanent one runs. The same goes for a permanent bypass the switch has started that the unit has not reported yet, and for a bypass of unknown kind. During a timed bypass it sends the new one as it is; whether the unit takes a new length then has not been tested.
 
 | Field | Required | Description |
 |---|---|---|

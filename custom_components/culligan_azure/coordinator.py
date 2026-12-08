@@ -46,13 +46,14 @@ class BypassCommand:
     """One bypass command sent to the cloud.
 
     Compared by identity, so a refused command can be taken out of the queue
-    without taking out another that asked for the same state. It keeps the
-    window it started and the one it replaced, so a refusal can put that back.
+    without taking out another that asked for the same state. `kind` is the
+    bypass an on starts, "permanent" or "timed", so the next start knows what
+    the unit will be running before it reports it.
     """
 
     wanted: bool
     until: datetime.datetime
-    replaced_until: datetime.datetime | None = None
+    kind: str | None = None
 
 
 @dataclass
@@ -121,6 +122,12 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._bypass_pending: dict[str, PendingBypass] = {}
         # Set at shutdown, so a command that fails after it arms no timer.
         self._bypass_stopped = False
+        # One bypass command at a time per serial, in the order recorded, so
+        # the cloud queues them in the order the pending queue expects.
+        self._bypass_locks: dict[str, asyncio.Lock] = {}
+        # The newest command recorded per serial, so a start waiting out the
+        # gap after its off can tell that a later command replaced it.
+        self._bypass_latest: dict[str, BypassCommand] = {}
 
     def bypass_shown(self, serial: str, reported: bool | None) -> bool | None:
         """The bypass state to show: the latest command until the unit has
@@ -130,18 +137,31 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return reported
         return pending.awaiting[-1].wanted
 
+    def _bypass_expected(self, serial: str) -> tuple[bool | None, str | None]:
+        """Whether the unit will be bypassed once it has carried out the
+        commands pending, and the kind of bypass if it knows."""
+        pending = self._bypass_pending.get(serial)
+        if pending is not None and dt_util.utcnow() < pending.until:
+            last = pending.awaiting[-1]
+            return last.wanted, last.kind
+        datapoints = (self.data or {}).get(serial, {}).get("datapoints", {})
+        return health.is_bypassed(datapoints), health.bypass_mode(datapoints)
+
     @callback
-    def bypass_commanded(self, serial: str, wanted: bool) -> BypassCommand:
+    def bypass_commanded(
+        self, serial: str, wanted: bool, kind: str | None = None
+    ) -> BypassCommand:
         """Record a bypass command about to be sent.
 
         Returns the command, for bypass_command_failed. Each command starts
         the window again.
         """
         until = dt_util.utcnow() + BYPASS_PENDING_FOR
-        pending = self._bypass_pending.get(serial)
-        command = BypassCommand(wanted, until, pending.until if pending else None)
+        command = BypassCommand(wanted, until, kind)
         if self._bypass_stopped:
             return command
+        self._bypass_latest[serial] = command
+        pending = self._bypass_pending.get(serial)
         if pending is None:
             pending = self._bypass_pending[serial] = PendingBypass([], until)
         pending.awaiting.append(command)
@@ -151,20 +171,22 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @callback
     def bypass_command_failed(self, serial: str, command: BypassCommand) -> None:
-        """Take a command the cloud refused out of the queue, and only it.
+        """Take a command the cloud refused, or that was never sent, out of
+        the queue, and only it.
 
         The window it started goes too, unless a later command started one:
         otherwise each refusal would show the commands around it 5 minutes
-        longer.
+        longer. The window left is the newest remaining command's, never one
+        a refused command started.
         """
         pending = self._bypass_pending.get(serial)
         if pending is not None and command in pending.awaiting:
             pending.awaiting.remove(command)
             if not pending.awaiting:
                 self._clear_bypass_pending(serial)
-            elif pending.until == command.until and command.replaced_until:
+            elif pending.until == command.until:
                 # A window already over expires at once, re-reading the unit.
-                pending.until = command.replaced_until
+                pending.until = pending.awaiting[-1].until
                 self._schedule_bypass_expiry(serial, pending)
         self.async_update_listeners()
 
@@ -417,18 +439,30 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ) from err
         await self.async_request_refresh()
 
+    def _bypass_lock(self, serial: str) -> asyncio.Lock:
+        return self._bypass_locks.setdefault(serial, asyncio.Lock())
+
     async def async_send_bypass(
-        self, serial: str, wanted: bool, coro: Awaitable[Any]
+        self,
+        serial: str,
+        wanted: bool,
+        send: Callable[[], Awaitable[Any]],
+        kind: str | None = None,
     ) -> None:
         """Send a bypass command, showing its state until the unit reports it.
 
         The switch and the bypass_timed action both send through here, so a
         later command of either kind shows over what the other left pending.
+        A command that fails or is cancelled, sent or not, comes out of the
+        queue, and the unit's reports show what it did.
         """
-        command = self.bypass_commanded(serial, wanted)
+        command = self.bypass_commanded(serial, wanted, kind)
+        # Shown now: the send may wait on an earlier command to this serial.
+        self.async_update_listeners()
         try:
-            await self.async_send_and_refresh(coro)
-        except Exception:
+            async with self._bypass_lock(serial):
+                await self.async_send_and_refresh(send())
+        except BaseException:
             self.bypass_command_failed(serial, command)
             raise
 
@@ -441,31 +475,38 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Tested live on 2026-12-08: a permanent bypass during a timed one left
         the timer counting down, and a timed bypass during a permanent one
         changed nothing. Ending the running one first, then starting the new
-        one 5 s later, worked. The switch shows on throughout. Other models,
-        whose bypass readings nobody has measured, get the one command.
+        one 5 s later, worked. The switch shows on throughout. The running
+        kind is the one last commanded, until the unit reports it; a bypass of
+        unknown kind is ended too. Other models, whose bypass readings nobody
+        has measured, get the one command.
         """
         entry: dict[str, Any] = (self.data or {}).get(serial, {})
-        running = health.bypass_mode(entry.get("datapoints", {}))
         measured = bool(entry.get("health", {}).get("bypass_measured"))
-        if not measured or running is None or running == kind:
-            await self.async_send_bypass(serial, True, send())
+        bypassed, running = self._bypass_expected(serial)
+        if not measured or not bypassed or running == kind:
+            await self.async_send_bypass(serial, True, send, kind)
             return
 
         off = self.bypass_commanded(serial, False)
-        on = self.bypass_commanded(serial, True)
+        on = self.bypass_commanded(serial, True, kind)
         self.async_update_listeners()
+        off_sent = False
         try:
-            await self.async_send_and_refresh(self.client.async_bypass_off(serial))
-        except Exception:
+            async with self._bypass_lock(serial):
+                await self.async_send_and_refresh(self.client.async_bypass_off(serial))
+                off_sent = True
+                await asyncio.sleep(BYPASS_SWITCH_GAP)
+                if self._bypass_latest.get(serial) is not on:
+                    # A later command replaced this start and waits to be
+                    # sent: starting the bypass now would only undo it.
+                    self.bypass_command_failed(serial, on)
+                    return
+                await self.async_send_and_refresh(send())
+        except BaseException:
             self.bypass_command_failed(serial, on)
-            self.bypass_command_failed(serial, off)
-            raise
-        await asyncio.sleep(BYPASS_SWITCH_GAP)
-        try:
-            await self.async_send_and_refresh(send())
-        except Exception:
-            # The off went through, so the unit is coming out of bypass.
-            self.bypass_command_failed(serial, on)
+            if not off_sent:
+                self.bypass_command_failed(serial, off)
+            # Otherwise the off went through, so the unit is leaving bypass.
             raise
 
 
