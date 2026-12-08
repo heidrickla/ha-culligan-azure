@@ -51,7 +51,9 @@ async def test_setup_creates_the_device_and_its_entities(hass, config_entry):
     await _setup(hass, config_entry)
 
     assert config_entry.state is ConfigEntryState.LOADED
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, SERIAL)})
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, SERIAL), config_entry.entry_id
+    )
     assert device is not None
     assert device.name == "Softener"
     assert device.serial_number == SERIAL

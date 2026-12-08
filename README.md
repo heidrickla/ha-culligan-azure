@@ -25,7 +25,7 @@ Then start the setup:
 | Device | A Culligan softener served by `uniapi.culliganiot.com`; built against a GBX1 (Smart HE 9"). See [supported devices](docs/reference.md#supported-devices). |
 | Account | A Culligan Connect app account with the softener paired to it. |
 | Network | Internet access to Culligan's cloud; the softener has no local interface. |
-| Home Assistant | 2026.8.0 or newer. |
+| Home Assistant | 2026.9.0 or newer. |
 
 ## Setup
 

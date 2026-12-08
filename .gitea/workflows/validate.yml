@@ -102,7 +102,7 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet "uv==0.11.31"
           "$RUNNER_TEMP/venv/bin/python" -m uv pip install --quiet \
             --python "$RUNNER_TEMP/venv/bin/python" \
-            "mypy==1.18.2" "pytest-homeassistant-custom-component==0.13.357"
+            "mypy==1.18.2" "pytest-homeassistant-custom-component==0.13.375"
 
       - name: Pure tests
         timeout-minutes: 15

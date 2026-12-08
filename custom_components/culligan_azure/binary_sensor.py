@@ -6,7 +6,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from homeassistant.components.binary_sensor import (
+# BinarySensorDeviceClass is only listed in the package's __all__ from 2026.11.
+# The import itself works from 2026.9, and binary_sensor.const does not exist
+# there. Drop the ignore once the minimum is 2026.11.
+from homeassistant.components.binary_sensor import (  # type: ignore[attr-defined,unused-ignore]
     BinarySensorDeviceClass,
     BinarySensorEntity,
     BinarySensorEntityDescription,

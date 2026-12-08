@@ -2,6 +2,13 @@
 
 All notable changes to this integration are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), newest first, and the version numbers match `manifest.json`.
 
+## [Unreleased]
+
+### Changed
+
+- Requires Home Assistant 2026.9.0. The integration imports probatio, the schema library Home Assistant replaced voluptuous with in 2026.9, instead of relying on Home Assistant aliasing `voluptuous` to it at startup.
+- Tests run against Home Assistant 2026.10.4 (pytest-homeassistant-custom-component 0.13.375), and look devices up with `async_get_devices` and `async_get_device_by_identifier`, since `async_get_device` raises there.
+
 ## [0.3.5] - 2026-12-03
 
 ### Changed

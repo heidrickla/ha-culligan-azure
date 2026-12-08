@@ -30,7 +30,8 @@ async def _setup(hass, entry, devices):
 
 
 def device(hass, serial):
-    return dr.async_get(hass).async_get_device(identifiers={(DOMAIN, serial)})
+    found = dr.async_get(hass).async_get_devices(identifiers={(DOMAIN, serial)})
+    return found[0] if found else None
 
 
 async def test_a_softener_added_later_appears_without_a_reload(hass, config_entry):

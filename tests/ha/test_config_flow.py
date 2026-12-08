@@ -363,7 +363,7 @@ async def test_the_options_flow_sets_the_poll_interval(hass, config_entry):
 async def test_the_poll_interval_has_a_floor(hass, config_entry):
     """This is an undocumented third-party API. A user typing 1 should be
     stopped by the schema, not by the vendor."""
-    import voluptuous as vol
+    import probatio as vol
 
     config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(config_entry.entry_id)
