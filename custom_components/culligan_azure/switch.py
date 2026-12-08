@@ -122,9 +122,14 @@ class CulliganBypassSwitch(CulliganEntity, SwitchEntity):
         self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self._async_command(
-            True, self.coordinator.client.async_bypass_permanent(self._serial)
+        # During a timed bypass this ends it first: the unit ignores a
+        # permanent bypass while a timed one runs.
+        await self.coordinator.async_start_bypass(
+            self._serial,
+            "permanent",
+            lambda: self.coordinator.client.async_bypass_permanent(self._serial),
         )
+        self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._async_command(

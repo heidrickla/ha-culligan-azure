@@ -202,9 +202,12 @@ def _register_services(hass: HomeAssistant) -> None:
         """
         serial = call.data["serial_number"]
         coord = _find_coordinator(serial)
+        duration = call.data["duration"]
         # A timed bypass reads on, and replaces a switch command still pending.
-        await coord.async_send_bypass(
-            serial, True, coord.client.async_bypass_timed(serial, call.data["duration"])
+        # During a permanent bypass it ends that first: the unit ignores a
+        # timed bypass while a permanent one runs.
+        await coord.async_start_bypass(
+            serial, "timed", lambda: coord.client.async_bypass_timed(serial, duration)
         )
         coord.async_update_listeners()
 

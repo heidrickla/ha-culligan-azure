@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +35,10 @@ SAMPLE_INTERVAL_SECONDS = 6 * 3600
 # each command showed by the next poll, about two minutes later. The unit
 # reports nothing sooner.
 BYPASS_PENDING_FOR = datetime.timedelta(minutes=5)
+
+# Between ending one kind of bypass and starting the other, the gap tested live
+# on a GBX2 on 2026-12-08.
+BYPASS_SWITCH_GAP = 5
 
 
 @dataclass(eq=False)
@@ -425,6 +430,42 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self.async_send_and_refresh(coro)
         except Exception:
             self.bypass_command_failed(serial, command)
+            raise
+
+    async def async_start_bypass(
+        self, serial: str, kind: str, send: Callable[[], Awaitable[Any]]
+    ) -> None:
+        """Start a bypass of `kind`, "permanent" or "timed".
+
+        A GBX2 ignores a bypass command while a bypass of the other kind runs.
+        Tested live on 2026-12-08: a permanent bypass during a timed one left
+        the timer counting down, and a timed bypass during a permanent one
+        changed nothing. Ending the running one first, then starting the new
+        one 5 s later, worked. The switch shows on throughout. Other models,
+        whose bypass readings nobody has measured, get the one command.
+        """
+        entry: dict[str, Any] = (self.data or {}).get(serial, {})
+        running = health.bypass_mode(entry.get("datapoints", {}))
+        measured = bool(entry.get("health", {}).get("bypass_measured"))
+        if not measured or running is None or running == kind:
+            await self.async_send_bypass(serial, True, send())
+            return
+
+        off = self.bypass_commanded(serial, False)
+        on = self.bypass_commanded(serial, True)
+        self.async_update_listeners()
+        try:
+            await self.async_send_and_refresh(self.client.async_bypass_off(serial))
+        except Exception:
+            self.bypass_command_failed(serial, on)
+            self.bypass_command_failed(serial, off)
+            raise
+        await asyncio.sleep(BYPASS_SWITCH_GAP)
+        try:
+            await self.async_send_and_refresh(send())
+        except Exception:
+            # The off went through, so the unit is coming out of bypass.
+            self.bypass_command_failed(serial, on)
             raise
 
 

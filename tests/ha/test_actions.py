@@ -7,7 +7,7 @@ also where the auth-failure path that starts reauthentication is proven.
 
 import asyncio
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.const import CONF_SCAN_INTERVAL
@@ -328,6 +328,14 @@ BYPASSED = {
 }
 
 
+# A 30-minute timed bypass with 25 minutes left.
+TIMED = {
+    **BYPASSED,
+    "properties": {**BYPASSED["properties"], "time_rem_in_position": 25},
+}
+GAP = "custom_components.culligan_azure.coordinator.BYPASS_SWITCH_GAP"
+
+
 async def _refresh(hass, entry, devices):
     with patch(DEVICES, return_value=devices):
         await entry.runtime_data.async_refresh()
@@ -496,13 +504,13 @@ async def test_two_refused_commands_bring_neither_back(hass, config_entry):
     """Off, then a timed bypass while the off waited, both refused in that
     order. The timed bypass's failure restored the refused off, so the switch
     showed off while the unit stayed bypassed."""
-    await _setup(hass, config_entry, devices=[BYPASSED])
+    await _setup(hass, config_entry, devices=[TIMED])
     off_started, off_release, refuse_off = _held_refusal()
     timed_started, timed_release, refuse_timed = _held_refusal()
     with (
         patch(BYPASS_OFF, side_effect=refuse_off),
         patch(BYPASS_TIMED, side_effect=refuse_timed),
-        patch(DEVICES, return_value=[BYPASSED]),
+        patch(DEVICES, return_value=[TIMED]),
     ):
         turn_off = _switch_off(hass)
         await off_started.wait()
@@ -523,9 +531,9 @@ async def test_a_refused_command_keeps_a_report_that_came_meanwhile(hass, config
     bypass waited on the cloud, and then the timed bypass was refused. Putting
     back what was pending before it brought the reported off back too, so a
     bypass started in the app did not show."""
-    await _setup(hass, config_entry, devices=[BYPASSED])
+    await _setup(hass, config_entry, devices=[TIMED])
     started, release, refuse = _held_refusal()
-    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[BYPASSED]):
+    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[TIMED]):
         await hass.services.async_call(
             "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
         )
@@ -542,7 +550,7 @@ async def test_a_refused_command_keeps_a_report_that_came_meanwhile(hass, config
             await timed
     await hass.async_block_till_done()
 
-    await _refresh(hass, config_entry, [BYPASSED])
+    await _refresh(hass, config_entry, [TIMED])
     assert hass.states.get(SWITCH).state == "on"
 
 
@@ -650,8 +658,8 @@ async def test_no_bypass_window_starts_after_shutdown(hass, config_entry):
 async def test_a_timed_bypass_replaces_a_pending_turn_off(hass, config_entry):
     """Off, then a timed bypass before the unit reported the off: the switch
     showed off until the off's five minutes ran out."""
-    await _setup(hass, config_entry, devices=[BYPASSED])
-    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[BYPASSED]):
+    await _setup(hass, config_entry, devices=[TIMED])
+    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[TIMED]):
         await hass.services.async_call(
             "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
         )
@@ -659,7 +667,7 @@ async def test_a_timed_bypass_replaces_a_pending_turn_off(hass, config_entry):
 
     with (
         patch(BYPASS_TIMED, return_value="CC"),
-        patch(DEVICES, return_value=[BYPASSED]),
+        patch(DEVICES, return_value=[TIMED]),
     ):
         await hass.services.async_call(
             DOMAIN,
@@ -669,7 +677,7 @@ async def test_a_timed_bypass_replaces_a_pending_turn_off(hass, config_entry):
         )
     assert hass.states.get(SWITCH).state == "on"
 
-    await _refresh(hass, config_entry, [BYPASSED])
+    await _refresh(hass, config_entry, [TIMED])
     assert hass.states.get(SWITCH).state == "on"
 
 
@@ -707,8 +715,8 @@ async def test_a_quick_reversal_is_not_cleared_by_the_report_before_it(
 
 
 async def test_a_refused_timed_bypass_puts_back_the_pending_command(hass, config_entry):
-    await _setup(hass, config_entry, devices=[BYPASSED])
-    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[BYPASSED]):
+    await _setup(hass, config_entry, devices=[TIMED])
+    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[TIMED]):
         await hass.services.async_call(
             "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
         )
@@ -721,6 +729,133 @@ async def test_a_refused_timed_bypass_puts_back_the_pending_command(hass, config
             "bypass_timed",
             {"serial_number": SERIAL, "duration": 30},
             blocking=True,
+        )
+    assert hass.states.get(SWITCH).state == "off"
+
+
+def _sent_in_order():
+    """Mocks for the three bypass commands, recording the order they ran in."""
+    sent: list[str] = []
+
+    def _mock(name):
+        return AsyncMock(side_effect=lambda *_a: sent.append(name) or "CC")
+
+    return sent, _mock("off"), _mock("permanent"), _mock("timed")
+
+
+async def test_turning_bypass_on_during_a_timed_one_ends_it_first(hass, config_entry):
+    """The unit ignores a permanent bypass while a timed one runs: live, the
+    timer kept counting down. Off and then permanent, 5 s apart, worked."""
+    await _setup(hass, config_entry, devices=[TIMED])
+    sent, off, permanent, _timed = _sent_in_order()
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_ON, permanent),
+        patch(DEVICES, return_value=[TIMED]),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+    assert sent == ["off", "permanent"]
+    assert hass.states.get(SWITCH).state == "on"
+
+    # The unit leaves the timed bypass, then starts the permanent one.
+    await _refresh(hass, config_entry, [IN_SERVICE])
+    assert hass.states.get(SWITCH).state == "on"
+    await _refresh(hass, config_entry, [BYPASSED])
+    switch = hass.states.get(SWITCH)
+    assert switch.state == "on"
+    assert switch.attributes["mode"] == "permanent"
+
+
+async def test_a_timed_bypass_during_a_permanent_one_ends_it_first(hass, config_entry):
+    """Live, a timed bypass sent during a permanent one changed nothing."""
+    await _setup(hass, config_entry, devices=[BYPASSED])
+    sent, off, _permanent, timed = _sent_in_order()
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_TIMED, timed),
+        patch(DEVICES, return_value=[BYPASSED]),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "bypass_timed",
+            {"serial_number": SERIAL, "duration": 30},
+            blocking=True,
+        )
+    assert sent == ["off", "timed"]
+    timed.assert_awaited_once_with(SERIAL, 30)
+    assert hass.states.get(SWITCH).state == "on"
+
+
+@pytest.mark.parametrize(
+    ("devices", "domain", "service", "data", "target"),
+    [
+        # The same kind already running, or no bypass at all: one command.
+        ([BYPASSED], "switch", "turn_on", {"entity_id": SWITCH}, BYPASS_ON),
+        ([IN_SERVICE], "switch", "turn_on", {"entity_id": SWITCH}, BYPASS_ON),
+        (
+            [TIMED],
+            DOMAIN,
+            "bypass_timed",
+            {"serial_number": SERIAL, "duration": 30},
+            BYPASS_TIMED,
+        ),
+        # A model whose bypass nobody has measured keeps the one command.
+        (
+            [{**TIMED, "model": "GBX"}],
+            "switch",
+            "turn_on",
+            {"entity_id": SWITCH},
+            BYPASS_ON,
+        ),
+    ],
+)
+async def test_otherwise_a_bypass_is_one_command(
+    hass, config_entry, devices, domain, service, data, target
+):
+    await _setup(hass, config_entry, devices=devices)
+    with (
+        patch(BYPASS_OFF, return_value="CC") as off,
+        patch(target, return_value="CC") as command,
+        patch(DEVICES, return_value=devices),
+    ):
+        await hass.services.async_call(domain, service, data, blocking=True)
+    off.assert_not_awaited()
+    command.assert_awaited_once()
+
+
+async def test_a_refused_end_of_the_timed_bypass_sends_nothing_more(hass, config_entry):
+    await _setup(hass, config_entry, devices=[TIMED])
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, side_effect=CulliganError("nope")),
+        patch(BYPASS_ON, return_value="CC") as permanent,
+        pytest.raises(HomeAssistantError),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+    permanent.assert_not_awaited()
+    switch = hass.states.get(SWITCH)
+    assert switch.state == "on"
+    assert switch.attributes["mode"] == "timed"
+
+
+async def test_a_refused_start_after_the_end_shows_off(hass, config_entry):
+    """The off went through, so the unit is leaving the bypass."""
+    await _setup(hass, config_entry, devices=[TIMED])
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, return_value="CC"),
+        patch(BYPASS_ON, side_effect=CulliganError("nope")),
+        patch(DEVICES, return_value=[TIMED]),
+        pytest.raises(HomeAssistantError),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
         )
     assert hass.states.get(SWITCH).state == "off"
 
