@@ -429,38 +429,109 @@ async def test_a_command_that_worked_does_not_flip_back_at_a_slow_poll(
     assert hass.states.get(SWITCH).state == "on"
 
 
-async def test_a_refused_command_leaves_a_later_one_showing(hass, config_entry):
-    """The switch's off was still waiting on the cloud when the timed bypass
-    went through. The off then failed, and putting back what was pending
-    before it wiped the timed bypass's on."""
-    await _setup(hass, config_entry, devices=[IN_SERVICE])
-    release = asyncio.Event()
+def _held_refusal():
+    """A command that waits until released, then is refused."""
+    started, release = asyncio.Event(), asyncio.Event()
 
-    async def _slow_refusal(*_args):
+    async def _refuse(*_args):
+        started.set()
         await release.wait()
         raise CulliganError("nope")
 
-    with (
-        patch(BYPASS_OFF, side_effect=_slow_refusal),
-        patch(BYPASS_TIMED, return_value="CC"),
-        patch(DEVICES, return_value=[IN_SERVICE]),
-    ):
-        turn_off = hass.async_create_task(
-            hass.services.async_call(
-                "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
-            )
+    return started, release, _refuse
+
+
+def _switch_off(hass):
+    return hass.async_create_task(
+        hass.services.async_call(
+            "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
         )
-        await asyncio.sleep(0)
-        await hass.services.async_call(
+    )
+
+
+def _timed_bypass(hass):
+    return hass.async_create_task(
+        hass.services.async_call(
             DOMAIN,
             "bypass_timed",
             {"serial_number": SERIAL, "duration": 30},
             blocking=True,
         )
+    )
+
+
+async def test_a_refused_command_leaves_a_later_one_showing(hass, config_entry):
+    """The switch's off was still waiting on the cloud when the timed bypass
+    went through. The off then failed, and putting back what was pending
+    before it wiped the timed bypass's on."""
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    started, release, refuse = _held_refusal()
+    with (
+        patch(BYPASS_OFF, side_effect=refuse),
+        patch(BYPASS_TIMED, return_value="CC"),
+        patch(DEVICES, return_value=[IN_SERVICE]),
+    ):
+        turn_off = _switch_off(hass)
+        await started.wait()
+        await _timed_bypass(hass)
         release.set()
         with pytest.raises(HomeAssistantError):
             await turn_off
     await hass.async_block_till_done()
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_two_refused_commands_bring_neither_back(hass, config_entry):
+    """Off, then a timed bypass while the off waited, both refused in that
+    order. The timed bypass's failure restored the refused off, so the switch
+    showed off while the unit stayed bypassed."""
+    await _setup(hass, config_entry, devices=[BYPASSED])
+    off_started, off_release, refuse_off = _held_refusal()
+    timed_started, timed_release, refuse_timed = _held_refusal()
+    with (
+        patch(BYPASS_OFF, side_effect=refuse_off),
+        patch(BYPASS_TIMED, side_effect=refuse_timed),
+        patch(DEVICES, return_value=[BYPASSED]),
+    ):
+        turn_off = _switch_off(hass)
+        await off_started.wait()
+        timed = _timed_bypass(hass)
+        await timed_started.wait()
+        off_release.set()
+        with pytest.raises(HomeAssistantError):
+            await turn_off
+        timed_release.set()
+        with pytest.raises(HomeAssistantError):
+            await timed
+    await hass.async_block_till_done()
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_a_refused_command_keeps_a_report_that_came_meanwhile(hass, config_entry):
+    """Off, then a timed bypass. The unit reported the off while the timed
+    bypass waited on the cloud, and then the timed bypass was refused. Putting
+    back what was pending before it brought the reported off back too, so a
+    bypass started in the app did not show."""
+    await _setup(hass, config_entry, devices=[BYPASSED])
+    started, release, refuse = _held_refusal()
+    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[BYPASSED]):
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
+        )
+    with (
+        patch(BYPASS_TIMED, side_effect=refuse),
+        patch(DEVICES, return_value=[IN_SERVICE]),
+    ):
+        timed = _timed_bypass(hass)
+        await started.wait()
+        # Not _refresh: waiting for every task would wait on the held command.
+        await config_entry.runtime_data.async_refresh()
+        release.set()
+        with pytest.raises(HomeAssistantError):
+            await timed
+    await hass.async_block_till_done()
+
+    await _refresh(hass, config_entry, [BYPASSED])
     assert hass.states.get(SWITCH).state == "on"
 
 
@@ -469,12 +540,12 @@ async def test_no_bypass_window_starts_after_shutdown(hass, config_entry):
     with a timer nothing would cancel."""
     await _setup(hass, config_entry, devices=[BYPASSED])
     coordinator = config_entry.runtime_data
-    previous, _ = coordinator.bypass_commanded(SERIAL, False)
-    _, created = coordinator.bypass_commanded(SERIAL, True)
+    command = coordinator.bypass_commanded(SERIAL, False)
+    assert coordinator.bypass_shown(SERIAL, True) is False
     await coordinator.async_shutdown()
-
-    coordinator.bypass_command_failed(SERIAL, previous, created)
     assert coordinator.bypass_shown(SERIAL, True) is True
+
+    coordinator.bypass_command_failed(SERIAL, command)
     coordinator.bypass_commanded(SERIAL, False)
     assert coordinator.bypass_shown(SERIAL, True) is True
 
