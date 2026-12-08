@@ -46,6 +46,11 @@ class PendingBypass:
     only the oldest, and only when it shows that state. A report from before an
     on-then-off cannot then clear the off: it shows off while on is still the
     oldest awaited.
+
+    When the unit carries out an on and an off between two polls, no report
+    shows the on, so it stays awaited until the window ends. The switch shows
+    off meanwhile, which is right, but a bypass started at the unit in that
+    time does not show until the window ends: at most BYPASS_PENDING_FOR.
     """
 
     awaiting: list[bool]
@@ -92,6 +97,8 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Bypass commands not yet reported, per serial. Kept here rather than
         # on the switch so the switch and the bypass_timed action share them.
         self._bypass_pending: dict[str, PendingBypass] = {}
+        # Set at shutdown, so a command that fails after it arms no timer.
+        self._bypass_stopped = False
 
     def bypass_shown(self, serial: str, reported: bool | None) -> bool | None:
         """The bypass state to show: the latest command until the unit has
@@ -102,26 +109,36 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return pending.awaiting[-1]
 
     @callback
-    def bypass_commanded(self, serial: str, wanted: bool) -> PendingBypass | None:
+    def bypass_commanded(
+        self, serial: str, wanted: bool
+    ) -> tuple[PendingBypass | None, PendingBypass]:
         """Record a bypass command about to be sent.
 
-        Returns what was pending before, for bypass_command_failed.
+        Returns what was pending before and the record made for this command,
+        for bypass_command_failed.
         """
         previous = self._bypass_pending.get(serial)
         awaiting = list(previous.awaiting) if previous is not None else []
         if not awaiting or awaiting[-1] is not wanted:
             awaiting.append(wanted)
-        self._set_bypass_pending(
-            serial,
-            PendingBypass(awaiting, dt_util.utcnow() + BYPASS_PENDING_FOR),
-        )
-        return previous
+        created = PendingBypass(awaiting, dt_util.utcnow() + BYPASS_PENDING_FOR)
+        self._set_bypass_pending(serial, created)
+        return previous, created
 
     @callback
     def bypass_command_failed(
-        self, serial: str, previous: PendingBypass | None
+        self,
+        serial: str,
+        previous: PendingBypass | None,
+        created: PendingBypass,
     ) -> None:
-        """Put back what was pending before a command the cloud refused."""
+        """Put back what was pending before a command the cloud refused.
+
+        Only while this command's record is still the current one: a command
+        sent while this one was in flight has replaced it, and stays.
+        """
+        if self._bypass_pending.get(serial) is not created:
+            return
         if previous is None or dt_util.utcnow() >= previous.until:
             self._clear_bypass_pending(serial)
         else:
@@ -131,14 +148,26 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @callback
     def _set_bypass_pending(self, serial: str, pending: PendingBypass) -> None:
         self._clear_bypass_pending(serial)
+        if self._bypass_stopped:
+            return
 
-        @callback
-        def _expired(_now: datetime.datetime) -> None:
-            # Without this the command would show until the next poll, which
-            # can be an hour away, though the unit never acted on it.
+        async def _async_expire() -> None:
+            # Read the unit again before showing its report. Its last one may
+            # be from before the command, and the next poll can be an hour
+            # away, so the command would either show that long or give way
+            # to a report it has already changed.
+            await self.async_refresh()
             if self._bypass_pending.get(serial) is pending:
                 del self._bypass_pending[serial]
                 self.async_update_listeners()
+
+        @callback
+        def _expired(_now: datetime.datetime) -> None:
+            pending.cancel_expiry = None
+            if self._bypass_pending.get(serial) is pending and self.config_entry:
+                self.config_entry.async_create_task(
+                    self.hass, _async_expire(), f"{DOMAIN} bypass window {serial}"
+                )
 
         pending.cancel_expiry = async_track_point_in_utc_time(
             self.hass, _expired, pending.until
@@ -164,6 +193,7 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_shutdown(self) -> None:
         """Cancel the pending-bypass timers too, at unload and at stop."""
+        self._bypass_stopped = True
         for serial in list(self._bypass_pending):
             self._clear_bypass_pending(serial)
         await super().async_shutdown()
@@ -370,11 +400,11 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         The switch and the bypass_timed action both send through here, so a
         later command of either kind replaces what the other left pending.
         """
-        previous = self.bypass_commanded(serial, wanted)
+        previous, created = self.bypass_commanded(serial, wanted)
         try:
             await self.async_send_and_refresh(coro)
         except Exception:
-            self.bypass_command_failed(serial, previous)
+            self.bypass_command_failed(serial, previous, created)
             raise
 
 

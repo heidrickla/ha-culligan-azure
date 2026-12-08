@@ -5,6 +5,7 @@ Every write goes through the coordinator's async_send_and_refresh, so this is
 also where the auth-failure path that starts reauthentication is proven.
 """
 
+import asyncio
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -370,19 +371,29 @@ async def test_a_command_the_unit_never_acts_on_stops_showing(
     assert switch.attributes["mode"] == "permanent"
 
 
-async def test_a_command_the_unit_never_acts_on_stops_showing_without_a_poll(
-    hass, config_entry, freezer
-):
-    """At the hourly poll interval the next poll could be an hour away, so the
-    end of the five minutes puts the reported state back by itself."""
-    hourly = MockConfigEntry(
+def _slow_poll_entry(config_entry, seconds):
+    return MockConfigEntry(
         domain=DOMAIN,
         title=config_entry.title,
         unique_id=config_entry.unique_id,
         data=config_entry.data,
-        options={CONF_SCAN_INTERVAL: 3600},
+        options={CONF_SCAN_INTERVAL: seconds},
     )
-    await _setup(hass, hourly, devices=[BYPASSED])
+
+
+async def _tick(hass, freezer, minutes):
+    freezer.tick(timedelta(minutes=minutes))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+async def test_a_command_the_unit_never_acts_on_stops_showing_without_a_poll(
+    hass, config_entry, freezer
+):
+    """At the hourly poll interval the next poll could be an hour away, so the
+    end of the five minutes reads the unit again and shows what it reports."""
+    entry = _slow_poll_entry(config_entry, 3600)
+    await _setup(hass, entry, devices=[BYPASSED])
     with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[BYPASSED]):
         await hass.services.async_call(
             "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
@@ -390,16 +401,82 @@ async def test_a_command_the_unit_never_acts_on_stops_showing_without_a_poll(
     assert hass.states.get(SWITCH).state == "off"
 
     with patch(DEVICES, return_value=[BYPASSED]) as poll:
-        freezer.tick(timedelta(minutes=4))
-        async_fire_time_changed(hass)
-        await hass.async_block_till_done()
+        await _tick(hass, freezer, 4)
         assert hass.states.get(SWITCH).state == "off"
+        poll.assert_not_called()
 
-        freezer.tick(timedelta(minutes=2))
-        async_fire_time_changed(hass)
-        await hass.async_block_till_done()
+        await _tick(hass, freezer, 2)
         assert hass.states.get(SWITCH).state == "on"
-    poll.assert_not_called()
+    poll.assert_called_once()
+
+
+async def test_a_command_that_worked_does_not_flip_back_at_a_slow_poll(
+    hass, config_entry, freezer
+):
+    """At a ten-minute poll the last report at the end of the five minutes was
+    from before the command. Showing it flipped the switch back to off for five
+    minutes while the unit was bypassed."""
+    entry = _slow_poll_entry(config_entry, 600)
+    await _setup(hass, entry, devices=[IN_SERVICE])
+    with patch(BYPASS_ON, return_value="CC"), patch(DEVICES, return_value=[IN_SERVICE]):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+    assert hass.states.get(SWITCH).state == "on"
+
+    with patch(DEVICES, return_value=[BYPASSED]):
+        await _tick(hass, freezer, 6)
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_a_refused_command_leaves_a_later_one_showing(hass, config_entry):
+    """The switch's off was still waiting on the cloud when the timed bypass
+    went through. The off then failed, and putting back what was pending
+    before it wiped the timed bypass's on."""
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    release = asyncio.Event()
+
+    async def _slow_refusal(*_args):
+        await release.wait()
+        raise CulliganError("nope")
+
+    with (
+        patch(BYPASS_OFF, side_effect=_slow_refusal),
+        patch(BYPASS_TIMED, return_value="CC"),
+        patch(DEVICES, return_value=[IN_SERVICE]),
+    ):
+        turn_off = hass.async_create_task(
+            hass.services.async_call(
+                "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
+            )
+        )
+        await asyncio.sleep(0)
+        await hass.services.async_call(
+            DOMAIN,
+            "bypass_timed",
+            {"serial_number": SERIAL, "duration": 30},
+            blocking=True,
+        )
+        release.set()
+        with pytest.raises(HomeAssistantError):
+            await turn_off
+    await hass.async_block_till_done()
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_no_bypass_window_starts_after_shutdown(hass, config_entry):
+    """A command that fails after the entry unloaded put its old window back,
+    with a timer nothing would cancel."""
+    await _setup(hass, config_entry, devices=[BYPASSED])
+    coordinator = config_entry.runtime_data
+    previous, _ = coordinator.bypass_commanded(SERIAL, False)
+    _, created = coordinator.bypass_commanded(SERIAL, True)
+    await coordinator.async_shutdown()
+
+    coordinator.bypass_command_failed(SERIAL, previous, created)
+    assert coordinator.bypass_shown(SERIAL, True) is True
+    coordinator.bypass_commanded(SERIAL, False)
+    assert coordinator.bypass_shown(SERIAL, True) is True
 
 
 async def test_a_timed_bypass_replaces_a_pending_turn_off(hass, config_entry):

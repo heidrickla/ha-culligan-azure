@@ -62,7 +62,9 @@ def _whole_minutes(value: Any) -> int:
 
     vol.Coerce(int) would turn 30.5 into 30 and start a bypass nobody asked for.
     A string is read as an exact decimal, not a float: float() rounds
-    "30.000000000000001" to 30.0, which would pass.
+    "30.000000000000001" to 30.0, which would pass. A value of a million or
+    more is refused before int(), which would spend seconds building the
+    integer for "1e1000000" while the event loop waits.
     """
     if isinstance(value, bool):
         raise vol.Invalid("duration must be a whole number of minutes")
@@ -72,6 +74,8 @@ def _whole_minutes(value: Any) -> int:
         raise vol.Invalid("duration must be a whole number of minutes") from err
     if not number.is_finite() or number != number.to_integral_value():
         raise vol.Invalid("duration must be a whole number of minutes")
+    if number.adjusted() >= 6:
+        raise vol.Invalid("duration is not one of the bypass lengths")
     return int(number)
 
 

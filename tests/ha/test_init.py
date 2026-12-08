@@ -2,6 +2,7 @@
 
 import datetime
 import logging
+import time
 from unittest.mock import patch
 
 import probatio as vol
@@ -14,6 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 
+from custom_components.culligan_azure import BYPASS_TIMED_SCHEMA
 from custom_components.culligan_azure.api import CulliganAuthError, CulliganError
 from custom_components.culligan_azure.binary_sensor import (
     CulliganBinaryDescription,
@@ -400,7 +402,8 @@ async def test_a_length_the_app_does_not_offer_is_refused(hass, config_entry, du
 
 
 @pytest.mark.parametrize(
-    "duration", [30.5, "30.5", True, "thirty", "nan", "inf", "30.000000000000001"]
+    "duration",
+    [30.5, "30.5", True, "thirty", "nan", "inf", "30.000000000000001", "1e1000000"],
 )
 async def test_a_part_minute_or_non_number_is_refused(hass, config_entry, duration):
     """vol.Coerce(int) turned 30.5 into a 30-minute bypass, and float() rounds
@@ -415,6 +418,14 @@ async def test_a_part_minute_or_non_number_is_refused(hass, config_entry, durati
             blocking=True,
         )
     bypass.assert_not_awaited()
+
+
+def test_a_huge_exponent_is_refused_at_once():
+    """int() of "1e1000000" took 13 s, and validation runs in the event loop."""
+    started = time.monotonic()
+    with pytest.raises(vol.Invalid):
+        BYPASS_TIMED_SCHEMA({"serial_number": SERIAL, "duration": "1e1000000"})
+    assert time.monotonic() - started < 1
 
 
 async def test_the_select_sends_its_length_as_a_number(hass, config_entry):
