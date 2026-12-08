@@ -1149,6 +1149,46 @@ async def test_a_report_does_not_count_for_a_command_not_yet_sent(hass, config_e
     assert hass.states.get(SWITCH).state == "on"
 
 
+async def test_a_bypass_of_the_other_kind_does_not_clear_a_start(hass, config_entry):
+    """After the timed bypass ended for a permanent one, a timed bypass
+    started some other way cleared the pending permanent start. A timed
+    bypass asked for next then went alone, and the unit, once the permanent
+    start took effect, ignored it."""
+    await _setup(hass, config_entry, devices=[TIMED])
+    sent, off, permanent, timed = _sent_in_order()
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_ON, permanent),
+        patch(BYPASS_TIMED, timed),
+        patch(DEVICES, return_value=[TIMED]),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+        await _refresh(hass, config_entry, [IN_SERVICE])
+        await _refresh(hass, config_entry, [TIMED])
+        await _timed_bypass(hass)
+    assert sent == ["off", "permanent", "off", "timed"]
+
+
+@pytest.mark.parametrize("report", [NO_TIMER, {**TIMED, "model": "GBX"}])
+async def test_a_bypass_of_unknown_kind_clears_a_start(hass, config_entry, report):
+    """With no timer reading, or on a model whose readings nobody measured,
+    the report cannot say which kind is running, so any bypass clears it."""
+    await _setup(hass, config_entry, devices=[{**IN_SERVICE, "model": report["model"]}])
+    with (
+        patch(BYPASS_ON, return_value="CC"),
+        patch(DEVICES, return_value=[report]),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+    await _refresh(hass, config_entry, [report])
+    await _refresh(hass, config_entry, [{**IN_SERVICE, "model": report["model"]}])
+    assert hass.states.get(SWITCH).state == "off"
+
+
 async def test_an_accepted_off_stays_when_the_refresh_is_cancelled(hass, config_entry):
     """Cancelled while reading the unit after the cloud accepted the off:
     the off and the start both came out of the queue, so the switch showed

@@ -260,17 +260,25 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             pending.cancel_expiry = None
 
     @callback
-    def _observe_bypass(self, serial: str, reported: bool | None) -> None:
+    def _observe_bypass(
+        self, serial: str, reported: bool | None, mode: str | None
+    ) -> None:
         """Clear the oldest awaited commands while the report shows their
-        state, stopping at one not yet sent."""
+        state, stopping at one not yet sent.
+
+        A bypass of the other kind does not clear a start: the next start
+        decides from it whether the running bypass has to be ended first. A
+        report that does not say which kind clears it.
+        """
         pending = self._bypass_pending.get(serial)
         if pending is None or reported is None:
             return
-        while (
-            pending.awaiting
-            and pending.awaiting[0].sent
-            and pending.awaiting[0].wanted is reported
-        ):
+        while pending.awaiting:
+            command = pending.awaiting[0]
+            if not command.sent or command.wanted is not reported:
+                break
+            if command.kind and mode and mode != command.kind:
+                break
             pending.awaiting.pop(0)
         if not pending.awaiting:
             self._clear_bypass_pending(serial)
@@ -367,7 +375,10 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             summary["bypass_measured"] = health.bypass_measured(dev)
             self._bypass_report[serial] = (datapoints, summary["bypass_measured"])
             self._observe_bypass(
-                serial, health.bypassed_on(datapoints, summary["bypass_measured"])
+                serial,
+                health.bypassed_on(datapoints, summary["bypass_measured"]),
+                # The kind is read only where the readings were measured.
+                health.bypass_mode(datapoints) if summary["bypass_measured"] else None,
             )
             summary["resin"] = resin.analyse(self._resin_history.get(serial, []))
             summary["resin_lifetime_capacity"] = resin.capacity_per_cycle_lifetime(
