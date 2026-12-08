@@ -59,6 +59,7 @@ class BypassCommand:
     sent: bool = False
     # The kind of bypass the unit reported when the command was recorded.
     seen: str | None = None
+    seen_changed: bool = False
 
 
 @dataclass
@@ -174,7 +175,12 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             earlier = awaiting[: awaiting.index(before)] if before in awaiting else []
             if earlier:
                 last = earlier[-1]
-                if last.kind and reported and reported not in (last.kind, last.seen):
+                if (
+                    last.kind
+                    and reported
+                    and reported != last.kind
+                    and (reported != last.seen or last.seen_changed)
+                ):
                     return True, None
                 return last.wanted, last.kind
         return health.is_bypassed(datapoints), reported
@@ -287,6 +293,9 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         pending = self._bypass_pending.get(serial)
         if pending is None or reported is None:
             return
+        for command in pending.awaiting:
+            if command.kind and mode != command.seen:
+                command.seen_changed = True
         while pending.awaiting:
             command = pending.awaiting[0]
             if not command.sent or command.wanted is not reported:
