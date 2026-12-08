@@ -1172,6 +1172,45 @@ async def test_a_bypass_of_the_other_kind_does_not_clear_a_start(hass, config_en
     assert sent == ["off", "permanent", "off", "timed"]
 
 
+async def test_a_start_reported_as_the_other_kind_is_ended_first(hass, config_entry):
+    """A permanent start still pending, and the unit reports a timed bypass
+    started from the app: a second permanent start went alone, and the unit
+    ignored it while the timed one ran."""
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    sent, off, permanent, _timed = _sent_in_order()
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_ON, permanent),
+        patch(DEVICES, return_value=[IN_SERVICE]),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+        await _refresh(hass, config_entry, [TIMED])
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+    assert sent == ["permanent", "off", "permanent"]
+
+
+async def test_a_start_not_yet_reported_is_not_ended_first(hass, config_entry):
+    """Until the unit reports a bypass, the pending start's kind stands."""
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    sent, off, permanent, _timed = _sent_in_order()
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_ON, permanent),
+        patch(DEVICES, return_value=[IN_SERVICE]),
+    ):
+        for _ in range(2):
+            await hass.services.async_call(
+                "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+            )
+    assert sent == ["permanent", "permanent"]
+
+
 @pytest.mark.parametrize("report", [NO_TIMER, {**TIMED, "model": "GBX"}])
 async def test_a_bypass_of_unknown_kind_clears_a_start(hass, config_entry, report):
     """With no timer reading, or on a model whose readings nobody measured,

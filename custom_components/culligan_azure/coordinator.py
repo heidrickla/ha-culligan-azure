@@ -157,15 +157,23 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self, serial: str, before: BypassCommand
     ) -> tuple[bool | None, str | None]:
         """Whether the unit will be bypassed once it has carried out the
-        commands pending ahead of `before`, and the kind of bypass if known."""
+        commands pending ahead of `before`, and the kind of bypass if known.
+
+        A start whose kind the unit reports differently, as when the other
+        kind was started from the app, leaves the kind unknown.
+        """
+        datapoints, _measured = self.bypass_report(serial)
+        reported = health.bypass_mode(datapoints)
         pending = self._bypass_pending.get(serial)
         if pending is not None and dt_util.utcnow() < pending.until:
             awaiting = pending.awaiting
             earlier = awaiting[: awaiting.index(before)] if before in awaiting else []
             if earlier:
-                return earlier[-1].wanted, earlier[-1].kind
-        datapoints, _measured = self.bypass_report(serial)
-        return health.is_bypassed(datapoints), health.bypass_mode(datapoints)
+                last = earlier[-1]
+                if last.kind and reported and reported != last.kind:
+                    return True, None
+                return last.wanted, last.kind
+        return health.is_bypassed(datapoints), reported
 
     def _bypass_replaced(self, serial: str, command: BypassCommand) -> bool:
         """True when a command recorded after `command` is still pending."""
