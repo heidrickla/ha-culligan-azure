@@ -13,8 +13,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.const import CONF_SCAN_INTERVAL
-from homeassistant.core import Context, HomeAssistant
+from homeassistant.const import CONF_SCAN_INTERVAL, EVENT_STATE_CHANGED
+from homeassistant.core import Context, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -475,14 +475,21 @@ def _held_refusal() -> tuple[
     return started, release, _refuse
 
 
-async def _until(condition: Callable[[], bool]) -> None:
-    """Let other tasks run until `condition` holds. Not async_block_till_done,
-    which would wait on a held command too."""
-    for _ in range(100):
-        if condition():
-            return
-        await asyncio.sleep(0)
-    raise AssertionError("condition never held")
+def _switch_becomes(hass: HomeAssistant, state: str) -> asyncio.Event:
+    """An event set when the switch next shows `state`. A command records
+    what it will show before it waits its turn to be sent, so this says it
+    has been recorded. Not async_block_till_done, which would wait on a held
+    command too."""
+    shown = asyncio.Event()
+
+    @callback
+    def _changed(event: Event) -> None:
+        new = event.data["new_state"]
+        if event.data["entity_id"] == SWITCH and new and new.state == state:
+            shown.set()
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, _changed)
+    return shown
 
 
 def _switch_off(hass: HomeAssistant) -> asyncio.Task[None]:
@@ -526,8 +533,9 @@ async def test_a_refused_command_leaves_a_later_one_showing(hass, config_entry):
     ):
         turn_off = _switch_off(hass)
         await started.wait()
+        shown_on = _switch_becomes(hass, "on")
         timed = _timed_bypass(hass)
-        await _until(lambda: hass.states.get(SWITCH).state == "on")
+        await shown_on.wait()
         # Sent after the off, so the cloud queues them in that order too.
         timed_sent.assert_not_awaited()
         release.set()
@@ -553,8 +561,9 @@ async def test_two_refused_commands_bring_neither_back(hass, config_entry):
     ):
         turn_off = _switch_off(hass)
         await off_started.wait()
+        shown_on = _switch_becomes(hass, "on")
         timed = _timed_bypass(hass)
-        await _until(lambda: hass.states.get(SWITCH).state == "on")
+        await shown_on.wait()
         off_release.set()
         with pytest.raises(HomeAssistantError):
             await turn_off
@@ -642,8 +651,11 @@ async def test_one_report_clears_a_repeated_command(hass, config_entry):
     """On twice: one report of the bypass answers both."""
     await _setup(hass, config_entry, devices=[IN_SERVICE])
     coordinator = config_entry.runtime_data
-    coordinator.bypass_commanded(SERIAL, True)
-    coordinator.bypass_commanded(SERIAL, True)
+    for command in (
+        coordinator.bypass_commanded(SERIAL, True),
+        coordinator.bypass_commanded(SERIAL, True),
+    ):
+        command.sent = True
     assert coordinator.bypass_shown(SERIAL, False) is True
     await _refresh(hass, config_entry, [BYPASSED])
 
@@ -976,8 +988,9 @@ async def test_a_turn_off_during_the_gap_replaces_the_start(hass, config_entry):
     ):
         start = _timed_bypass(hass)
         await first_off.wait()
+        shown_off = _switch_becomes(hass, "off")
         turn_off = _switch_off(hass)
-        await _until(lambda: hass.states.get(SWITCH).state == "off")
+        await shown_off.wait()
         release.set()
         await start
         await turn_off
@@ -1037,6 +1050,91 @@ async def test_a_refusal_leaves_the_window_of_the_newest_command_left(
 
         # The off's own window ends at 5:00.
         await _tick(hass, freezer, 1)
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_a_refused_off_ahead_of_a_start_still_ends_the_other_kind(
+    hass, config_entry
+):
+    """Switch off during a permanent bypass, then a timed bypass while the off
+    waited on the cloud. The start went alone, read against the pending off,
+    so when the off was refused the unit stayed in permanent bypass and
+    ignored it."""
+    await _setup(hass, config_entry, devices=[BYPASSED])
+    sent, _off, _permanent, timed = _sent_in_order()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def _off(*_args: object) -> str:
+        sent.append("off")
+        if not started.is_set():
+            started.set()
+            await release.wait()
+            raise CulliganError("nope")
+        return "CC"
+
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, side_effect=_off),
+        patch(BYPASS_TIMED, timed),
+        patch(DEVICES, return_value=[BYPASSED]),
+    ):
+        turn_off = _switch_off(hass)
+        await started.wait()
+        shown_on = _switch_becomes(hass, "on")
+        start = _timed_bypass(hass)
+        await shown_on.wait()
+        release.set()
+        with pytest.raises(HomeAssistantError):
+            await turn_off
+        await start
+    assert sent == ["off", "off", "timed"]
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_a_cancelled_command_in_the_gap_does_not_drop_the_start(
+    hass, config_entry
+):
+    """A switch off given during the gap and cancelled before it was sent
+    still counted as replacing the start, so no timed bypass went out."""
+    await _setup(hass, config_entry, devices=[BYPASSED])
+    sent, _off, _permanent, timed = _sent_in_order()
+    first_off, release = asyncio.Event(), asyncio.Event()
+
+    async def _off(*_args: object) -> str:
+        sent.append("off")
+        first_off.set()
+        await release.wait()
+        return "CC"
+
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, side_effect=_off),
+        patch(BYPASS_TIMED, timed),
+        patch(DEVICES, return_value=[BYPASSED]),
+    ):
+        start = _timed_bypass(hass)
+        await first_off.wait()
+        shown_off = _switch_becomes(hass, "off")
+        turn_off = _switch_off(hass)
+        await shown_off.wait()
+        turn_off.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn_off
+        release.set()
+        await start
+    assert sent == ["off", "timed"]
+    assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_a_report_does_not_count_for_a_command_not_yet_sent(hass, config_entry):
+    """A start waiting its turn is not something the unit has done. A report
+    of a bypass started some other way cleared it, so the unit's next report
+    showed off before the start was even sent."""
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    coordinator = config_entry.runtime_data
+    coordinator.bypass_commanded(SERIAL, True)
+    await _refresh(hass, config_entry, [BYPASSED])
+    await _refresh(hass, config_entry, [IN_SERVICE])
     assert hass.states.get(SWITCH).state == "on"
 
 
