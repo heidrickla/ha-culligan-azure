@@ -774,6 +774,31 @@ async def test_a_quick_reversal_is_not_cleared_by_the_report_before_it(
     assert hass.states.get(SWITCH).state == "on"
 
 
+async def test_a_new_app_bypass_after_queued_off_is_ended_before_timed_start(
+    hass, config_entry
+):
+    """An old Off cannot prove the app's newer permanent bypass will end."""
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    sent, off, permanent, timed = _sent_in_order()
+    with (
+        patch(GAP, 0),
+        patch(BYPASS_OFF, off),
+        patch(BYPASS_ON, permanent),
+        patch(BYPASS_TIMED, timed),
+        patch(DEVICES, return_value=[IN_SERVICE]),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+        )
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
+        )
+        await _refresh(hass, config_entry, [IN_SERVICE])
+        await _refresh(hass, config_entry, [BYPASSED])
+        await _timed_bypass(hass)
+    assert sent == ["permanent", "off", "off", "timed"]
+
+
 async def test_a_refused_timed_bypass_puts_back_the_pending_command(hass, config_entry):
     await _setup(hass, config_entry, devices=[TIMED])
     with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[TIMED]):
