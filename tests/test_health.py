@@ -143,3 +143,157 @@ def test_a_controller_clock_set_to_the_future_is_wrong_at_once():
     assert wrong("2030-01-01 00:00:00") is True
     assert wrong("2025-12-31 23:00:00") is False
     assert wrong("2024-01-01 00:00:00") is True
+
+
+# Bypass readings measured on a GBX2 (V2.61), 2026-12-07.
+IN_SERVICE = {
+    "valve_position_1": 0,
+    "unit_status_tank_1": 1,
+    "time_rem_in_position": 0,
+    "actual_state_dealer_bypass": 0,
+}
+PERMANENT_BYPASS = {
+    "valve_position_1": 5,
+    "unit_status_tank_1": 6,
+    "time_rem_in_position": 4294967295,
+    "actual_state_dealer_bypass": 0,
+}
+TIMED_BYPASS = {
+    "valve_position_1": 5,
+    "unit_status_tank_1": 6,
+    "time_rem_in_position": 29,
+    "actual_state_dealer_bypass": 0,
+}
+# A regeneration's valve position and unit status are not measured yet. These
+# are placeholders for "any position other than bypass", not real readings.
+REGENERATING = {
+    "valve_position_1": 2,
+    "unit_status_tank_1": 3,
+    "time_rem_in_position": 72,
+    "actual_state_dealer_bypass": 0,
+}
+# A unit reporting the timer and the dealer flag but no valve readings: the
+# timer could be a bypass or a regeneration, and the flag's 0 proves nothing.
+TIMER_ONLY = {"time_rem_in_position": 29, "actual_state_dealer_bypass": "0"}
+
+
+@pytest.mark.parametrize(
+    ("datapoints", "bypassed", "mode", "minutes", "regen"),
+    [
+        (IN_SERVICE, False, None, None, 0),
+        (PERMANENT_BYPASS, True, "permanent", None, 0),
+        (TIMED_BYPASS, True, "timed", 29, 0),
+        (REGENERATING, False, None, None, 72),
+        (TIMER_ONLY, None, None, None, None),
+    ],
+    ids=["in_service", "permanent", "timed", "regenerating", "timer_only"],
+)
+def test_bypass_readings(datapoints, bypassed, mode, minutes, regen):
+    assert health.is_bypassed(datapoints) is bypassed
+    assert health.bypass_mode(datapoints) == mode
+    assert health.bypass_minutes_remaining(datapoints) == minutes
+    assert health.regen_minutes_remaining(datapoints) == regen
+
+
+@pytest.mark.parametrize(
+    ("device", "measured"),
+    [
+        ({"model": "gbx2", "serialNumber": "GBX2-0000"}, True),
+        ({"model": "GBX2"}, True),
+        # The serial's prefix when the registry gives no model.
+        ({"serialNumber": "GBX2-0000"}, True),
+        ({"model": "gbx1", "serialNumber": "GBX1-0000"}, False),
+        ({"model": "GBX", "serialNumber": "GBX0001234"}, False),
+        ({}, False),
+    ],
+)
+def test_only_a_gbx2_has_measured_bypass_readings(device, measured):
+    assert health.bypass_measured(device) is measured
+
+
+@pytest.mark.parametrize(
+    ("datapoints", "bypassed", "regen"),
+    [
+        # The old reading where the GBX2 readings have nothing to add.
+        ({"actual_state_dealer_bypass": 1}, True, None),
+        ({"actual_state_dealer_bypass": 0, "time_rem_in_position": 12}, False, 12),
+        (IN_SERVICE, False, 0),
+        # Falls through to the GBX2 readings when they show a bypass.
+        (TIMED_BYPASS, True, 0),
+        ({"valve_position_1": 5, "unit_status_tank_1": 6}, True, None),
+        ({"time_rem_in_position": 4294967295}, None, 0),
+        ({}, None, None),
+    ],
+)
+def test_the_gbx1_path(datapoints, bypassed, regen):
+    assert health.bypassed_on(datapoints, measured=False) is bypassed
+    assert health.regen_minutes_on(datapoints, measured=False) == regen
+
+
+def test_a_gbx2_takes_only_the_measured_readings():
+    flag_only = {"actual_state_dealer_bypass": 0, "time_rem_in_position": 12}
+    assert health.bypassed_on(flag_only, measured=True) is None
+    assert health.regen_minutes_on(flag_only, measured=True) is None
+
+
+def test_the_dealer_flag_reading_kept_for_other_models():
+    assert health.dealer_flag_bypassed({"actual_state_dealer_bypass": 1}) is True
+    assert health.dealer_flag_bypassed({"actual_state_dealer_bypass": "0"}) is False
+    assert health.dealer_flag_bypassed({"valve_position_1": 5}) is None
+
+
+def test_one_valve_reading_is_enough_when_it_is_the_only_one():
+    assert health.is_bypassed({"valve_position_1": "5"}) is True
+    assert health.is_bypassed({"unit_status_tank_1": 6}) is True
+    assert health.is_bypassed({"valve_position_1": 0}) is False
+
+
+def test_both_valve_readings_must_agree():
+    """A regeneration step that shares one code with bypass must not read as
+    one."""
+    assert health.is_bypassed({"valve_position_1": 5, "unit_status_tank_1": 3}) is False
+    assert health.is_bypassed({"valve_position_1": 2, "unit_status_tank_1": 6}) is False
+
+
+def test_a_set_dealer_flag_is_a_bypass():
+    assert health.is_bypassed({"actual_state_dealer_bypass": 1}) is True
+    assert health.is_bypassed({**IN_SERVICE, "actual_state_dealer_bypass": 1}) is True
+
+
+def test_a_clear_dealer_flag_alone_proves_nothing():
+    assert health.is_bypassed({"actual_state_dealer_bypass": 0}) is None
+
+
+def test_no_bypass_reading_is_unknown():
+    assert health.is_bypassed({}) is None
+    assert health.bypass_mode({}) is None
+    assert health.regen_minutes_remaining({}) is None
+
+
+def test_a_bypass_without_a_timer_has_no_mode_and_no_regeneration():
+    assert health.bypass_mode({"valve_position_1": 5}) is None
+    assert health.bypass_minutes_remaining({"valve_position_1": 5}) is None
+    assert health.regen_minutes_remaining({"valve_position_1": 5}) == 0
+
+
+def test_a_stopped_timer_is_no_regeneration_whatever_the_bypass_state():
+    assert health.regen_minutes_remaining({"time_rem_in_position": 0}) == 0
+
+
+@pytest.mark.parametrize("value", ["nan", "NaN", "inf", "-inf", float("nan"), 10**400])
+def test_a_non_finite_reading_is_no_reading(value):
+    assert health.as_number({"x": value}, "x") is None
+    assert (
+        health.regen_minutes_remaining({**IN_SERVICE, "time_rem_in_position": value})
+        is None
+    )
+
+
+def test_whole_numbers_read_without_a_decimal():
+    assert health.whole(29.0) == 29 and isinstance(health.whole(29.0), int)
+    assert health.whole(2.5) == 2.5
+    assert health.whole(None) is None
+
+
+def test_a_timer_with_no_end_is_never_a_regeneration():
+    assert health.regen_minutes_remaining({"time_rem_in_position": 4294967295}) == 0

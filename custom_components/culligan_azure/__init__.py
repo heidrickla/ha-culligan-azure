@@ -31,6 +31,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import CulliganApiClient
 from .const import (
+    BYPASS_DURATIONS,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     SERVICE_BYPASS_TIMED,
@@ -54,10 +55,30 @@ PLATFORMS: list[Platform] = [
     Platform.SWITCH,
 ]
 
+
+def _whole_minutes(value: Any) -> int:
+    """A whole number of minutes, from the select's string or a number.
+
+    vol.Coerce(int) would turn 30.5 into 30 and start a bypass nobody asked for.
+    """
+    if isinstance(value, bool):
+        raise vol.Invalid("duration must be a whole number of minutes")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as err:
+        raise vol.Invalid("duration must be a whole number of minutes") from err
+    if not number.is_integer():
+        raise vol.Invalid("duration must be a whole number of minutes")
+    return int(number)
+
+
 BYPASS_TIMED_SCHEMA = vol.Schema(
     {
         vol.Required("serial_number"): cv.string,
-        vol.Required("duration"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
+        # The unit ignores any other length: 45 was accepted by the cloud and
+        # never started, twice, on a GBX2. A schema error tells the caller,
+        # where silence would not.
+        vol.Required("duration"): vol.All(_whole_minutes, vol.In(BYPASS_DURATIONS)),
     }
 )
 
@@ -169,7 +190,8 @@ def _register_services(hass: HomeAssistant) -> None:
         """Bypass for a fixed number of minutes.
 
         Exposed as a service rather than an entity because a duration cannot be
-        expressed through a switch. The app offers 30/60/90/120/180.
+        expressed through a switch. Only the lengths in BYPASS_DURATIONS, the
+        ones the app offers, are accepted.
         """
         serial = call.data["serial_number"]
         coord = _find_coordinator(serial)

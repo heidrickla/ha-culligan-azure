@@ -147,6 +147,8 @@ class CulliganCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Resin analysis lives inside the health dict so entity value
             # functions only ever need (datapoints, health).
             summary = health.summary(datapoints, now_year=now_year)
+            # Which bypass readings to trust depends on the model.
+            summary["bypass_measured"] = health.bypass_measured(dev)
             summary["resin"] = resin.analyse(self._resin_history.get(serial, []))
             summary["resin_lifetime_capacity"] = resin.capacity_per_cycle_lifetime(
                 datapoints

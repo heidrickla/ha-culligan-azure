@@ -29,20 +29,21 @@ async def _setup(hass, entry, devices):
         await hass.async_block_till_done()
 
 
-def device(hass, serial):
-    found = dr.async_get(hass).async_get_devices(identifiers={(DOMAIN, serial)})
-    return found[0] if found else None
+def device(hass, entry, serial):
+    return dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, serial), entry.entry_id
+    )
 
 
 async def test_a_softener_added_later_appears_without_a_reload(hass, config_entry):
     await _setup(hass, config_entry, [DEVICE])
-    assert device(hass, SECOND_SERIAL) is None
+    assert device(hass, config_entry, SECOND_SERIAL) is None
 
     with patch(DEVICES, return_value=[DEVICE, SECOND]):
         await config_entry.runtime_data.async_refresh()
         await hass.async_block_till_done()
 
-    assert device(hass, SECOND_SERIAL) is not None
+    assert device(hass, config_entry, SECOND_SERIAL) is not None
     assert hass.states.get("sensor.basement_water_used_today") is not None
 
 
@@ -52,14 +53,14 @@ async def test_a_softener_that_leaves_the_account_is_removed_on_the_next_poll(
     """Checking only at setup left the device page showing hardware that was
     gone until the next restart."""
     await _setup(hass, config_entry, [DEVICE, SECOND])
-    assert device(hass, SECOND_SERIAL) is not None
+    assert device(hass, config_entry, SECOND_SERIAL) is not None
 
     with patch(DEVICES, return_value=[DEVICE]):
         await config_entry.runtime_data.async_refresh()
         await hass.async_block_till_done()
 
-    assert device(hass, SECOND_SERIAL) is None
-    assert device(hass, SERIAL) is not None
+    assert device(hass, config_entry, SECOND_SERIAL) is None
+    assert device(hass, config_entry, SERIAL) is not None
 
 
 async def test_a_failed_poll_removes_nothing(hass, config_entry):
@@ -70,15 +71,15 @@ async def test_a_failed_poll_removes_nothing(hass, config_entry):
         await config_entry.runtime_data.async_refresh()
         await hass.async_block_till_done()
 
-    assert device(hass, SERIAL) is not None
-    assert device(hass, SECOND_SERIAL) is not None
+    assert device(hass, config_entry, SERIAL) is not None
+    assert device(hass, config_entry, SECOND_SERIAL) is not None
 
 
 async def test_a_device_the_account_still_lists_cannot_be_deleted_by_hand(
     hass, config_entry
 ):
     await _setup(hass, config_entry, [DEVICE])
-    live = device(hass, SERIAL)
+    live = device(hass, config_entry, SERIAL)
     assert await async_remove_config_entry_device(hass, config_entry, live) is False
 
 
@@ -102,7 +103,7 @@ async def test_manual_deletion_is_allowed_while_the_entry_is_unloaded(
     """An unloaded entry knows no serials, so nothing it owns can be claimed
     to still be present."""
     await _setup(hass, config_entry, [DEVICE])
-    live = device(hass, SERIAL)
+    live = device(hass, config_entry, SERIAL)
     assert await hass.config_entries.async_unload(config_entry.entry_id)
     await hass.async_block_till_done()
 

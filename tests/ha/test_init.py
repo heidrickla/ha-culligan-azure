@@ -4,6 +4,7 @@ import datetime
 import logging
 from unittest.mock import patch
 
+import probatio as vol
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import UnitOfVolume
@@ -87,15 +88,153 @@ async def test_noisy_diagnostics_are_registered_but_disabled(hass, config_entry)
         assert hass.states.get(entity_id) is None, key
 
 
-async def test_a_string_zero_bypass_flag_reads_as_off(hass, config_entry):
+async def test_string_zeros_read_as_numbers(hass, config_entry):
     """The API returns numbers as strings on some fields, and bool("0") is
     True. The switch must read the number, not the truthiness."""
     device = {
         **DEVICE,
-        "properties": {**DEVICE["properties"], "actual_state_dealer_bypass": "0"},
+        "properties": {
+            **DEVICE["properties"],
+            "actual_state_dealer_bypass": "0",
+            "valve_position_1": "0",
+        },
     }
     await _setup(hass, config_entry, devices=[device])
     assert hass.states.get("switch.softener_bypass").state == "off"
+
+
+# The bypass readings were measured on a GBX2. Other models keep the readings
+# used before, so the tests of the measured readings run on a GBX2.
+GBX2 = {**DEVICE, "model": "gbx2"}
+
+
+async def test_a_clear_dealer_flag_alone_leaves_bypass_unknown(hass, config_entry):
+    """The flag stays 0 through a bypass set from the app, so on its own it
+    cannot say the unit is in service. A running timer cannot say whether it
+    is timing a bypass or a regeneration either."""
+    device = {
+        **GBX2,
+        "properties": {
+            **DEVICE["properties"],
+            "actual_state_dealer_bypass": "0",
+            "time_rem_in_position": 29,
+        },
+    }
+    await _setup(hass, config_entry, devices=[device])
+    assert hass.states.get("switch.softener_bypass").state == "unknown"
+    assert hass.states.get("binary_sensor.softener_regenerating").state == "unknown"
+    assert (
+        hass.states.get("sensor.softener_regeneration_time_remaining").state
+        == "unknown"
+    )
+
+
+def _with(**properties):
+    return {**GBX2, "properties": {**DEVICE["properties"], **properties}}
+
+
+def _gbx1(**properties):
+    return {
+        **DEVICE,
+        "model": "gbx1",
+        "properties": {**DEVICE["properties"], **properties},
+    }
+
+
+# Measured on a GBX2 on 2026-12-07. health.py has the table.
+_PERMANENT = {
+    "valve_position_1": 5,
+    "unit_status_tank_1": 6,
+    "time_rem_in_position": 4294967295,
+    "actual_state_dealer_bypass": 0,
+}
+_PERMANENT_WITHOUT_FLAG = {
+    key: value
+    for key, value in _PERMANENT.items()
+    if key != "actual_state_dealer_bypass"
+}
+
+
+async def test_a_permanent_bypass_reads_as_on(hass, config_entry):
+    await _setup(hass, config_entry, devices=[_with(**_PERMANENT)])
+    switch = hass.states.get("switch.softener_bypass")
+    assert switch.state == "on"
+    assert switch.attributes["mode"] == "permanent"
+    assert switch.attributes["minutes_remaining"] is None
+    assert hass.states.get("binary_sensor.softener_regenerating").state == "off"
+    assert hass.states.get("sensor.softener_regeneration_time_remaining").state == "0"
+
+
+async def test_a_timed_bypass_reads_as_on_with_its_minutes(hass, config_entry):
+    await _setup(
+        hass,
+        config_entry,
+        devices=[_with(**{**_PERMANENT, "time_rem_in_position": 29})],
+    )
+    switch = hass.states.get("switch.softener_bypass")
+    assert switch.state == "on"
+    assert switch.attributes["mode"] == "timed"
+    assert switch.attributes["minutes_remaining"] == 29
+    assert isinstance(switch.attributes["minutes_remaining"], int)
+    assert hass.states.get("binary_sensor.softener_regenerating").state == "off"
+    assert hass.states.get("sensor.softener_regeneration_time_remaining").state == "0"
+
+
+async def test_in_service_the_bypass_is_off(hass, config_entry):
+    device = _with(
+        valve_position_1=0,
+        unit_status_tank_1=1,
+        time_rem_in_position=0,
+        actual_state_dealer_bypass=0,
+    )
+    await _setup(hass, config_entry, devices=[device])
+    switch = hass.states.get("switch.softener_bypass")
+    assert switch.state == "off"
+    assert switch.attributes["mode"] is None
+
+
+# The GBX1 path (health.py) is left in only in case a GBX1's protocol is
+# different. It reads the way the integration did before, and falls through to
+# the GBX2 readings when those show a bypass.
+
+
+async def test_a_gbx1_reads_bypass_from_the_dealer_flag(hass, config_entry):
+    await _setup(hass, config_entry, devices=[_gbx1(actual_state_dealer_bypass=1)])
+    assert hass.states.get("switch.softener_bypass").state == "on"
+
+
+async def test_a_gbx1_with_a_clear_flag_and_no_valve_readings_reads_off(
+    hass, config_entry
+):
+    """As before the GBX2 was measured. A GBX2 reads unknown here."""
+    device = _gbx1(actual_state_dealer_bypass=0, time_rem_in_position=12)
+    await _setup(hass, config_entry, devices=[device])
+    assert hass.states.get("switch.softener_bypass").state == "off"
+    assert hass.states.get("binary_sensor.softener_regenerating").state == "on"
+    assert hass.states.get("sensor.softener_regeneration_time_remaining").state == "12"
+
+
+async def test_a_gbx1_falls_through_to_the_gbx2_readings(hass, config_entry):
+    """The flag says 0, but the valve readings show a timed bypass, so the old
+    reading was wrong for this unit."""
+    device = _gbx1(**{**_PERMANENT, "time_rem_in_position": 29})
+    await _setup(hass, config_entry, devices=[device])
+    switch = hass.states.get("switch.softener_bypass")
+    assert switch.state == "on"
+    assert switch.attributes["mode"] == "timed"
+    assert switch.attributes["minutes_remaining"] == 29
+    assert hass.states.get("binary_sensor.softener_regenerating").state == "off"
+    assert hass.states.get("sensor.softener_regeneration_time_remaining").state == "0"
+
+
+async def test_a_gbx1_with_no_dealer_flag_uses_the_gbx2_readings(hass, config_entry):
+    await _setup(hass, config_entry, devices=[_gbx1(**_PERMANENT_WITHOUT_FLAG)])
+    assert hass.states.get("switch.softener_bypass").state == "on"
+
+
+async def test_a_gbx1_with_no_readings_is_unknown(hass, config_entry):
+    await _setup(hass, config_entry, devices=[_gbx1()])
+    assert hass.states.get("switch.softener_bypass").state == "unknown"
 
 
 async def test_regenerating_is_unknown_until_the_timer_is_reported(hass, config_entry):
@@ -104,12 +243,12 @@ async def test_regenerating_is_unknown_until_the_timer_is_reported(hass, config_
 
 
 async def test_regenerating_is_on_while_the_position_timer_runs(hass, config_entry):
-    device = {
-        **DEVICE,
-        "properties": {**DEVICE["properties"], "time_rem_in_position": 12},
-    }
+    # A regeneration's valve codes have not been measured. 2 and 3 stand for
+    # any position other than bypass.
+    device = _with(valve_position_1=2, unit_status_tank_1=3, time_rem_in_position=12)
     await _setup(hass, config_entry, devices=[device])
     assert hass.states.get("binary_sensor.softener_regenerating").state == "on"
+    assert hass.states.get("sensor.softener_regeneration_time_remaining").state == "12"
 
 
 async def _setup_with_resin(hass, entry, result):
@@ -242,6 +381,54 @@ async def test_bypass_reaches_the_api_for_a_known_serial(hass, config_entry):
             blocking=True,
         )
     bypass.assert_awaited_once_with(SERIAL, 60)
+
+
+@pytest.mark.parametrize("duration", [45, 1, 1440])
+async def test_a_length_the_app_does_not_offer_is_refused(hass, config_entry, duration):
+    """A GBX2 never started a 45-minute bypass the cloud accepted, so the action
+    refuses it rather than report success for something that will not happen."""
+    await _setup(hass, config_entry)
+
+    with patch(BYPASS, return_value="ok") as bypass, pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            "bypass_timed",
+            {"serial_number": SERIAL, "duration": duration},
+            blocking=True,
+        )
+    bypass.assert_not_awaited()
+
+
+@pytest.mark.parametrize("duration", [30.5, "30.5", True, "thirty", "nan"])
+async def test_a_part_minute_or_non_number_is_refused(hass, config_entry, duration):
+    """vol.Coerce(int) turned 30.5 into a 30-minute bypass."""
+    await _setup(hass, config_entry)
+
+    with patch(BYPASS, return_value="ok") as bypass, pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            "bypass_timed",
+            {"serial_number": SERIAL, "duration": duration},
+            blocking=True,
+        )
+    bypass.assert_not_awaited()
+
+
+async def test_the_select_sends_its_length_as_a_number(hass, config_entry):
+    """The duration select hands the action a string."""
+    await _setup(hass, config_entry)
+
+    with (
+        patch(BYPASS, return_value="ok") as bypass,
+        patch(DEVICES, return_value=[DEVICE]),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "bypass_timed",
+            {"serial_number": SERIAL, "duration": "90"},
+            blocking=True,
+        )
+    bypass.assert_awaited_once_with(SERIAL, 90)
 
 
 async def test_an_unknown_serial_is_a_validation_error(hass, config_entry):

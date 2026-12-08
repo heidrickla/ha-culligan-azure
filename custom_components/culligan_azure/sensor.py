@@ -27,6 +27,7 @@ from .capabilities import Capability
 from .coordinator import CulliganConfigEntry, CulliganCoordinator
 from .discovery import async_add_capability_entities
 from .entity import CulliganEntity
+from .health import regen_minutes_on, whole
 
 GALLONS = UnitOfVolume.GALLONS
 
@@ -185,7 +186,12 @@ SENSORS: tuple[CulliganSensorDescription, ...] = (
         native_unit_of_measurement=UnitOfTime.MINUTES,
         device_class=SensorDeviceClass.DURATION,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=_dp("time_rem_in_position"),
+        # Not the raw timer: it also times a bypass, and reads 4294967295
+        # through a permanent one. On any model but a GBX2 it takes the GBX1
+        # path (see health.py).
+        value_fn=lambda dp, h: whole(
+            regen_minutes_on(dp, bool(h.get("bypass_measured")))
+        ),
     ),
     CulliganSensorDescription(
         key="days_since_last_regen",

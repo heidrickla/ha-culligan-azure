@@ -19,6 +19,7 @@ figure scales but the "actual vs expected" comparison keeps its shape.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from typing import Any
 
@@ -41,12 +42,163 @@ def as_number(dp: dict[str, Any], key: str) -> float | None:
     v = dp.get(key)
     if isinstance(v, bool) or v is None:
         return None
-    if isinstance(v, (int, float)):
-        return float(v)
     try:
-        return float(str(v).strip())
-    except (TypeError, ValueError):
+        number = float(v) if isinstance(v, (int, float)) else float(str(v).strip())
+    except (TypeError, ValueError, OverflowError):
         return None
+    # "nan" and "inf" parse as floats but are not readings.
+    return number if math.isfinite(number) else None
+
+
+def whole(value: float | None) -> int | float | None:
+    """A whole number as an int, so a state reads "29", not "29.0", as the raw
+    datapoint used to."""
+    if value is not None and value.is_integer():
+        return int(value)
+    return value
+
+
+# Bypass, measured on a GBX2 (firmware V2.61), 2026-12-07, by switching it from
+# the Culligan app and reading the telemetry each time:
+#
+#                           valve_position_1  unit_status_tank_1  time_rem_in_position
+#   in service                     0                  1                     0
+#   permanent bypass               5                  6            4294967295
+#   30-minute timed bypass         5                  6            29, then 27 ...
+#
+# actual_state_dealer_bypass stayed 0 in every state, so it does not show a bypass
+# set from the app. It is still honoured when set, but its 0 proves nothing.
+# A regeneration's valve position and unit status have not been captured, so
+# when both are reported both must say bypass.
+BYPASS_VALVE_POSITION = 5
+BYPASS_UNIT_STATUS = 6
+# time_rem_in_position while a bypass has no end: all 32 bits set.
+NO_END = 0xFFFFFFFF
+# The models the readings above were measured on. Every other model, the GBX1
+# included, takes the GBX1 path below (bypassed_on, regen_minutes_on).
+MEASURED_BYPASS_MODELS = frozenset({"gbx2"})
+
+
+def bypass_measured(device: dict[str, Any]) -> bool:
+    """True for a model whose bypass readings were measured.
+
+    Read from the registry model ("gbx2"), or from the serial's prefix
+    ("GBX2-...") when the model is missing.
+    """
+    model = str(device.get("model") or "").lower()
+    prefix = str(device.get("serialNumber") or "").split("-", 1)[0].lower()
+    return model in MEASURED_BYPASS_MODELS or prefix in MEASURED_BYPASS_MODELS
+
+
+def is_bypassed(dp: dict[str, Any]) -> bool | None:
+    """True while the valve is in bypass, timed or permanent.
+
+    A set dealer flag is enough. Otherwise the valve position and unit status
+    decide, and both must agree when both are reported. None when neither is
+    reported, since a dealer flag of 0 does not rule a bypass out.
+    """
+    if as_number(dp, "actual_state_dealer_bypass"):
+        return True
+    position = as_number(dp, "valve_position_1")
+    status = as_number(dp, "unit_status_tank_1")
+    readings = [
+        reading
+        for reading in (
+            None if position is None else position == BYPASS_VALVE_POSITION,
+            None if status is None else status == BYPASS_UNIT_STATUS,
+        )
+        if reading is not None
+    ]
+    return all(readings) if readings else None
+
+
+def bypass_mode(dp: dict[str, Any]) -> str | None:
+    """ "timed" or "permanent" while bypassed, else None."""
+    if not is_bypassed(dp):
+        return None
+    timer = as_number(dp, "time_rem_in_position")
+    if timer is None:
+        return None
+    return "permanent" if timer == NO_END else "timed"
+
+
+def bypass_minutes_remaining(dp: dict[str, Any]) -> float | None:
+    """Minutes left of a timed bypass, or None when permanent or not bypassed."""
+    if bypass_mode(dp) != "timed":
+        return None
+    return as_number(dp, "time_rem_in_position")
+
+
+def regen_minutes_remaining(dp: dict[str, Any]) -> float | None:
+    """Minutes left of a regeneration cycle, 0 when none is running.
+
+    time_rem_in_position times whatever position the valve holds, so during a
+    bypass it counts the bypass down, or reads NO_END, and says nothing about
+    regeneration. A running timer on a unit whose bypass state is unknown could
+    be either, so it is unknown too.
+    """
+    bypassed = is_bypassed(dp)
+    if bypassed:
+        return 0.0
+    timer = as_number(dp, "time_rem_in_position")
+    if timer is None:
+        return None
+    if timer == NO_END:
+        return 0.0
+    if timer > 0 and bypassed is None:
+        return None
+    return timer
+
+
+# The GBX1 path. It is left in only in case a GBX1's protocol is actually
+# different from a GBX2's: nobody has captured a bypass on a GBX1, and this
+# integration was built against one reading the dealer flag. It reads the way
+# the integration did before, and falls through to the GBX2 readings whenever
+# those show a bypass the old reading missed, or the old reading has nothing.
+# Once a bypass is measured on a GBX1, add it to MEASURED_BYPASS_MODELS if it
+# reads like a GBX2, or give it its own codes, and delete this path.
+
+
+def dealer_flag_bypassed(dp: dict[str, Any]) -> bool | None:
+    """The bypass reading used before the GBX2 was measured. Unknown when the
+    unit does not report the flag."""
+    v = as_number(dp, "actual_state_dealer_bypass")
+    return None if v is None else bool(v)
+
+
+def bypassed_on(dp: dict[str, Any], measured: bool) -> bool | None:
+    """True while the valve is in bypass, for a GBX2 or, on the GBX1 path, for
+    any other model.
+
+    On the GBX1 path the dealer flag decides first, as it did before. A bypass
+    the GBX2 readings show counts even when the flag says 0, and the GBX2
+    readings decide when the flag is not reported.
+    """
+    gbx2 = is_bypassed(dp)
+    if measured:
+        return gbx2
+    flag = dealer_flag_bypassed(dp)
+    if flag is True or gbx2 is True:
+        return True
+    return gbx2 if flag is None else flag
+
+
+def regen_minutes_on(dp: dict[str, Any], measured: bool) -> float | None:
+    """Minutes left of a regeneration cycle, for a GBX2 or, on the GBX1 path,
+    for any other model.
+
+    On the GBX1 path the raw position timer counts, as it did before, except
+    while a bypass shows or the timer reads NO_END. Then it is timing the
+    bypass, as on a GBX2, and no regeneration is running.
+    """
+    if measured:
+        return regen_minutes_remaining(dp)
+    timer = as_number(dp, "time_rem_in_position")
+    if timer is None:
+        return None
+    if timer == NO_END or bypassed_on(dp, measured=False):
+        return 0.0
+    return timer
 
 
 def regens_per_day(dp: dict[str, Any]) -> float | None:

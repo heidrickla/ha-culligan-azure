@@ -26,6 +26,7 @@ MANUFACTURER = "Culligan"
 CONF_FORCE_ON = "force_capabilities_on"
 CONF_FORCE_OFF = "force_capabilities_off"
 
-# Bypass durations the app itself offers, in minutes.
+# Bypass durations the app offers, in minutes, and the only ones the unit acts
+# on: a 45-minute bypass is acknowledged by the cloud and never starts.
 BYPASS_DURATIONS = [30, 60, 90, 120, 180]
 DEFAULT_BYPASS_MINUTES = 30

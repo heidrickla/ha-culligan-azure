@@ -5,6 +5,7 @@ Every write goes through the coordinator's async_send_and_refresh, so this is
 also where the auth-failure path that starts reauthentication is proven.
 """
 
+from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
@@ -284,3 +285,90 @@ async def test_regeneration_stays_open_to_a_household_member(hass, config_entry)
             context=Context(user_id=member.id),
         )
     command.assert_awaited_once()
+
+
+# The bypass readings were measured on a GBX2, so these run on one.
+IN_SERVICE = {
+    **DEVICE,
+    "model": "gbx2",
+    "properties": {
+        **DEVICE["properties"],
+        "valve_position_1": 0,
+        "unit_status_tank_1": 1,
+        "time_rem_in_position": 0,
+        "actual_state_dealer_bypass": 0,
+    },
+}
+BYPASSED = {
+    **IN_SERVICE,
+    "properties": {
+        **IN_SERVICE["properties"],
+        "valve_position_1": 5,
+        "unit_status_tank_1": 6,
+        "time_rem_in_position": 4294967295,
+    },
+}
+
+
+async def _refresh(hass, entry, devices):
+    with patch(DEVICES, return_value=devices):
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
+
+async def test_the_bypass_switch_shows_a_command_before_the_unit_reports_it(
+    hass, config_entry, freezer
+):
+    """The unit reports a bypass a poll or two after the command. Reading the
+    old state until then made a second press start the bypass again instead of
+    ending it."""
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    with patch(BYPASS_ON, return_value="CC"), patch(DEVICES, return_value=[IN_SERVICE]):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": "switch.softener_bypass"}, blocking=True
+        )
+    assert hass.states.get("switch.softener_bypass").state == "on"
+
+    # A poll that still shows the old state does not undo it.
+    freezer.tick(timedelta(minutes=2))
+    await _refresh(hass, config_entry, [IN_SERVICE])
+    assert hass.states.get("switch.softener_bypass").state == "on"
+
+    # Once the unit reports it, the reading takes over.
+    await _refresh(hass, config_entry, [BYPASSED])
+    assert hass.states.get("switch.softener_bypass").state == "on"
+    freezer.tick(timedelta(minutes=10))
+    await _refresh(hass, config_entry, [IN_SERVICE])
+    assert hass.states.get("switch.softener_bypass").state == "off"
+
+
+async def test_a_command_the_unit_never_acts_on_stops_showing(
+    hass, config_entry, freezer
+):
+    await _setup(hass, config_entry, devices=[BYPASSED])
+    with patch(BYPASS_OFF, return_value="CC"), patch(DEVICES, return_value=[BYPASSED]):
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": "switch.softener_bypass"}, blocking=True
+        )
+    switch = hass.states.get("switch.softener_bypass")
+    assert switch.state == "off"
+    # The unit's last report still describes the bypass, but off shows none.
+    assert switch.attributes["mode"] is None
+
+    freezer.tick(timedelta(minutes=6))
+    await _refresh(hass, config_entry, [BYPASSED])
+    switch = hass.states.get("switch.softener_bypass")
+    assert switch.state == "on"
+    assert switch.attributes["mode"] == "permanent"
+
+
+async def test_a_refused_bypass_command_shows_the_real_state(hass, config_entry):
+    await _setup(hass, config_entry, devices=[IN_SERVICE])
+    with (
+        patch(BYPASS_ON, side_effect=CulliganError("nope")),
+        pytest.raises(HomeAssistantError),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": "switch.softener_bypass"}, blocking=True
+        )
+    assert hass.states.get("switch.softener_bypass").state == "off"

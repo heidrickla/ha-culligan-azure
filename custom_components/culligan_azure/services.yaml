@@ -8,12 +8,16 @@ bypass_timed:
         text:
     duration:
       required: true
-      default: 30
+      default: "30"
       selector:
-        number:
-          min: 1
-          max: 1440
-          unit_of_measurement: min
+        select:
+          translation_key: bypass_duration
+          options:
+            - "30"
+            - "60"
+            - "90"
+            - "120"
+            - "180"
 
 set_clock:
   fields:

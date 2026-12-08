@@ -6,8 +6,18 @@ All notable changes to this integration are recorded here. The format follows [K
 
 ### Changed
 
+- Breaking: the `bypass_timed` action now takes only 30, 60, 90, 120, or 180 minutes, the lengths the app offers, from a list. An automation or script that passes any other length, or a part minute, now fails with an invalid-data error instead of reporting success. On a GBX2 the cloud accepted 15, 45, and 240, but the softener never entered bypass, so those calls never worked.
+- The Bypass switch shows the commanded state for up to 5 minutes after a command, until the unit reports it. The unit reports a change about one poll later, and until then a second press repeated the command instead of reversing it.
 - Requires Home Assistant 2026.9.0. The integration imports probatio, the schema library Home Assistant replaced voluptuous with in 2026.9, instead of relying on Home Assistant aliasing `voluptuous` to it at startup.
 - Tests run against Home Assistant 2026.10.4 (pytest-homeassistant-custom-component 0.13.375), and look devices up with `async_get_devices` and `async_get_device_by_identifier`, since `async_get_device` raises there.
+
+### Fixed
+
+- The Bypass switch reads the bypass the unit is in. It read `actual_state_dealer_bypass`, which stays 0 through a bypass set from the app. It now reads `valve_position_1` (5) and `unit_status_tank_1` (6), measured on a GBX2. It reads on during a timed bypass too, with `mode` and `minutes_remaining` attributes. Every other model, the GBX1 included, still reads the dealer flag and the raw position timer first, in case its protocol is different, since nobody has measured a bypass on one yet. It falls through to the GBX2 readings when they show a bypass the flag missed, or when the flag is not reported.
+- On a GBX2, Regenerating no longer reads on during a bypass, and Regeneration time remaining reads 0 instead of the bypass timer or 4294967295.
+- On a GBX2, an `actual_state_dealer_bypass` of 0 on its own no longer reads as "not bypassed": it stays 0 through a bypass set from the app. With no valve position or unit status reported, Bypass reads unknown, and so do Regenerating and Regeneration time remaining while the timer runs.
+- When both `valve_position_1` and `unit_status_tank_1` are reported, both must say bypass, so a regeneration step that shares one code with bypass cannot read as one.
+- Readings of `nan` or `inf` are treated as missing.
 
 ## [0.3.5] - 2026-12-03
 

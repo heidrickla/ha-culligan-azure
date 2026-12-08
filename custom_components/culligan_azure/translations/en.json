@@ -266,7 +266,7 @@
         },
         "duration": {
           "name": "Duration",
-          "description": "Minutes, 1 to 1440. The app offers 30, 60, 90, 120 or 180."
+          "description": "How long to bypass. These are the lengths the app offers, and the softener ignores any other."
         }
       }
     },
@@ -282,6 +282,15 @@
     }
   },
   "selector": {
+    "bypass_duration": {
+      "options": {
+        "30": "30 minutes",
+        "60": "60 minutes",
+        "90": "90 minutes",
+        "120": "120 minutes",
+        "180": "180 minutes"
+      }
+    },
     "capability": {
       "options": {
         "aqua_sensor": "Aqua-Sensor",

@@ -57,12 +57,12 @@ Reconfigure changes the password or corrects the email of the same account.
 | sensor | Fault log entries, Days since service, Hardness setting, Wi-Fi signal and others | Diagnostics; some disabled by default. |
 | binary sensor | Connected, Away mode, Regenerating, Regeneration pending tonight | Device state. |
 | binary sensor | Over-regenerating, Fault present, Resin replacement due, Service overdue, Controller clock wrong | Problems worth acting on. |
-| switch | Away mode, Bypass | Vacation mode; permanent bypass. |
+| switch | Away mode, Bypass | Vacation mode; permanent bypass. Off ends either kind of bypass. Bypass reads on during a timed bypass too, with the minutes left as an attribute. |
 | number | Salt level | Tell the unit how full the tank is after a refill (admin). |
 | button | Regenerate now, Schedule regeneration | Regenerate immediately or at the next scheduled time. |
 | button | Refresh telemetry | Asks the unit to push fresh readings. |
 | button | Sync controller clock | Sets the controller clock to Home Assistant's time (admin). |
-| action | `culligan_azure.bypass_timed` | Bypass for 1 to 1440 minutes, then return to softening. |
+| action | `culligan_azure.bypass_timed` | Bypass for 30, 60, 90, 120, or 180 minutes, then return to softening. |
 | action | `culligan_azure.set_clock` | Sets the controller clock (admin). |
 | repair | The controller clock is wrong | Fix sets the clock. |
 
