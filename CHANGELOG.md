@@ -4,6 +4,8 @@ All notable changes to this integration are recorded here. The format follows [K
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-09
+
 ### Changed
 
 - Breaking: the `bypass_timed` action now takes only 30, 60, 90, 120, or 180 minutes, the lengths the app offers, from a list. An automation or script that passes any other length, or a part minute, now fails with an invalid-data error instead of reporting success. On a GBX2 the cloud accepted 15, 45, and 240, but the softener never entered bypass, so those calls never worked.
