@@ -6,7 +6,7 @@ Any softener that appears in the Culligan Connect app and is served by `uniapi.c
 
 The device page carries the manufacturer, the model, the serial number and the valve controller's firmware as the software version. The Wi-Fi module runs its own separate firmware; that is in the diagnostics download, not on the device page, because it is firmware and not a hardware revision.
 
-Built against a `GBX1` (Smart HE 9"). The Culligan Connect app, which uses this one API, also carries device classes for `Gbx2`, `Advantage`, `Mon`, `Sro` and `Nova`. Reports from other models are welcome.
+Tested on a `GBX1` (Smart HE 9") and a `GBX2`. Timed and permanent bypass transitions were measured on the GBX2. The Culligan Connect app also carries device classes for `Advantage`, `Mon`, `Sro` and `Nova`. Reports from those models are welcome.
 
 Accessories are detected from the telemetry. A unit reports the same datapoints whether or not it has an Aqua-Sensor, a second tank, a chemical feed or an external filter; the ones for absent hardware read zero. Entities that only mean something with the hardware fitted are created only when it is detected, and the [options](configuration.md#options) can force a group on or off.
 

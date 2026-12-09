@@ -10,6 +10,8 @@ All notable changes to this integration are recorded here. The format follows [K
 - The Bypass switch shows the commanded state for up to 5 minutes after a command, until the unit reports it. The unit reports a change about one poll later, and until then a second press repeated the command instead of reversing it. A timed bypass started in that time replaces the switch's command. After an on and then an off, it shows off until the unit has reported both, so a report from before the commands cannot end it early. At 5 minutes it returns to the reported state without waiting for the next poll.
 - Requires Home Assistant 2026.9.0. The integration imports probatio, the schema library Home Assistant replaced voluptuous with in 2026.9, instead of relying on Home Assistant aliasing `voluptuous` to it at startup.
 - Tests run against Home Assistant 2026.10.4 (pytest-homeassistant-custom-component 0.13.375), and look devices up with `async_get_devices` and `async_get_device_by_identifier`, since `async_get_device` raises there.
+- The README shows the setup screen, install steps, requirements and links to the integration docs. The setup screenshot is from Home Assistant 2026.11.
+- `docs/development.md` holds the contribution rules.
 
 ### Fixed
 
@@ -20,14 +22,6 @@ All notable changes to this integration are recorded here. The format follows [K
 - On a GBX2, an `actual_state_dealer_bypass` of 0 on its own no longer reads as "not bypassed": it stays 0 through a bypass set from the app. With no valve position or unit status reported, Bypass reads unknown, and so do Regenerating and Regeneration time remaining while the timer runs.
 - When both `valve_position_1` and `unit_status_tank_1` are reported, both must say bypass, so a regeneration step that shares one code with bypass cannot read as one.
 - Readings of `nan` or `inf` are treated as missing.
-
-## [0.3.5] - 2026-12-03
-
-### Changed
-
-- The README opens with a docs, license and requirements table, the setup screenshot and a three-step quick start with the expected result of each step. Its stale Windows test remarks are removed, and "Known limitations" is now "Behavior notes".
-- The setup screenshot is retaken on Home Assistant 2026.11.
-- `docs/development.md` holds the contribution rules.
 
 ## [0.3.4] - 2026-10-30
 

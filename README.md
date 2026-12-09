@@ -22,7 +22,7 @@ Then start the setup:
 
 | Need | Detail |
 |---|---|
-| Device | A Culligan softener served by `uniapi.culliganiot.com`; built against a GBX1 (Smart HE 9"). See [supported devices](docs/reference.md#supported-devices). |
+| Device | A Culligan softener served by `uniapi.culliganiot.com`. Tested on GBX1 (Smart HE 9") and GBX2. See [supported devices](docs/reference.md#supported-devices). |
 | Account | A Culligan Connect app account with the softener paired to it. |
 | Network | Internet access to Culligan's cloud; the softener has no local interface. |
 | Home Assistant | 2026.9.0 or newer. |
@@ -45,6 +45,8 @@ After setup, Configure (Settings, Devices & services, Culligan (Azure)) offers:
 Reconfigure changes the password or corrects the email of the same account.
 
 ## What you get
+
+On a GBX2, starting a timed bypass during a permanent bypass, or switching from timed to permanent, ends the current bypass before starting the new one. Existing automations that call `culligan_azure.bypass_timed` must use one of the durations listed below.
 
 | Kind | Name | What it shows or does |
 |---|---|---|
