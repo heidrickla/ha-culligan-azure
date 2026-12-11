@@ -4,7 +4,9 @@
 
 Monitor and control a Culligan water softener on the Azure IoT backend (`culliganiot.com`) from Home Assistant: salt, water use, regeneration, bypass, and resin and regeneration health the Culligan Connect app does not show.
 
-![The Culligan account setup screen asking for the email and password](docs/images/setup.png)
+![Culligan softener device page with salt level, controls, water use and regeneration readings](docs/images/device.png)
+
+The Home Assistant device page shows example readings.
 
 ## Install
 
@@ -43,6 +45,8 @@ After setup, Configure (Settings, Devices & services, Culligan (Azure)) offers:
 - Never show: hardware groups to hide even if detected.
 
 Reconfigure changes the password or corrects the email of the same account.
+
+![The Culligan account setup screen asking for the email and password](docs/images/setup.png)
 
 ## What you get
 
