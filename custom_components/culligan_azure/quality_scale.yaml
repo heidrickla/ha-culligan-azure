@@ -88,7 +88,7 @@ rules:
     status: done
     comment: |
       The rule asks for the floor on every module, so the Tests workflow
-      gates twice: --cov-fail-under=95 over the pure and Home Assistant
+      gates twice: coverage report --fail-under=95 over the pure and Home Assistant
       suites together, then tools/check_module_coverage.py over the
       per-file figures, which an aggregate lets a thin platform hide
       behind. api.py is exercised against a local HTTP server, including

@@ -463,11 +463,12 @@ def main() -> int:
         ),
         (
             "test-coverage",
-            "--cov-fail-under=95" in workflow_src
+            re.search(r"coverage report .*--fail-under=95\b", workflow_src) is not None
+            and re.search(r"coverage combine .*\.pure.*\.ha", workflow_src) is not None
             and "check_module_coverage.py" in workflow_src
             and os.path.isfile(os.path.join(ROOT, "tools", "check_module_coverage.py")),
             "the rule asks for the floor on every module: the Tests workflow "
-            "must gate the aggregate and run tools/check_module_coverage.py",
+            "must gate both suites together and run tools/check_module_coverage.py",
         ),
         (
             "strict-typing",
