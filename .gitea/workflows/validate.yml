@@ -31,7 +31,6 @@ jobs:
       - name: Install (PINNED)
         timeout-minutes: 15
         run: |
-          python -m pip install --quiet --upgrade pip
           python -m pip install --quiet "ruff==0.15.21" "PyYAML==6.0.2"
           python -m ruff --version
 
@@ -55,8 +54,8 @@ jobs:
       - name: Pure tests
         timeout-minutes: 15
         run: |
-          python -m venv .venv-pure
-          .venv-pure/bin/python -m pip install --quiet "pytest==9.0.3"
+          python -m venv --without-pip .venv-pure
+          python -m pip --python .venv-pure/bin/python install --quiet "pytest==9.0.3"
           .venv-pure/bin/python -m pytest --durations=15 --junitxml=reports/junit-1.xml tests/test_health.py tests/test_resin.py tests/test_capabilities.py -q
 
       # Manifest, translations, icons, actions, exceptions and the quality
